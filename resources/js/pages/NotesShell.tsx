@@ -54,6 +54,7 @@ import {
   parseNotesPath,
   semesterLabelFromParam,
   semesterNumberFromLabel,
+  semesterTitle,
   type NotesTarget,
   type NotesView,
 } from "@/lib/notesRoutes";
@@ -1599,7 +1600,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   {selectedSemester && (
                     <div className="rounded-xl border border-accent/40 bg-accent/10 p-3">
                       <p className="text-xs text-accent-strong">Active semester</p>
-                      <p className="text-sm font-medium">{selectedSemester}</p>
+                      <p className="text-sm font-medium">{semesterTitle(selectedSemester)}</p>
                       <div className="mt-2 flex gap-2">
                         <Button variant="outline" size="sm" onClick={() => navigate({ view: "courses" })}>Courses</Button>
                         <Button
@@ -1622,7 +1623,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   <div className="flex items-center justify-between gap-3 border-b pb-3">
                     <div>
                       <h2 id="courses-title" className="font-serif text-primary">Courses</h2>
-                      <p className="text-sm text-muted-foreground">{selectedSemester ?? "Select a semester to view courses"}</p>
+                      <p className="text-sm text-muted-foreground">{semesterTitle(selectedSemester) ?? "Select a semester to view courses"}</p>
                     </div>
                     <Button variant="ghost" size="sm" className="text-accent-strong" onClick={() => navigate({ view: "courses" })}>
                       Full view
@@ -1941,14 +1942,14 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               )}
 
               <div role="group" aria-label="Semester" className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-                {SEMESTERS.map(({ label, number }) => {
+                {SEMESTERS.map(({ label, number, title }) => {
                   const isActive = selectedSemester === label;
                   return (
                     <button
                       key={label}
                       type="button"
                       aria-pressed={isActive}
-                      aria-label={label}
+                      aria-label={`Sem ${number}, ${title}`}
                       onClick={() => setSelectedSemester(isActive ? null : label)}
                       className={`h-11 cursor-pointer rounded-lg border text-sm font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 ${
                         isActive ? "border-accent bg-accent text-accent-foreground" : "border-input bg-card hover:bg-muted"
@@ -1998,7 +1999,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                     (me.semester ? (
                       <div>
                         <p className="field-label">Your semester</p>
-                        <p>{semesterLabelFromParam(String(me.semester))}</p>
+                        <p>{semesterTitle(me.semester)}</p>
                         <p className="text-sm text-muted-foreground">You can open notes for this semester and earlier. Only an admin can change it.</p>
                       </div>
                     ) : (
@@ -2408,23 +2409,14 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   onChange={(e) => {
                     const val = e.target.value;
                     setAddSemLabel(val);
-                    const semMap: Record<string, { year: string; num: number }> = {
-                      "1st Year 1st Semester": { year: "1st Year", num: 1 },
-                      "1st Year 2nd Semester": { year: "1st Year", num: 2 },
-                      "2nd Year 3rd Semester": { year: "2nd Year", num: 3 },
-                      "2nd Year 4th Semester": { year: "2nd Year", num: 4 },
-                      "3rd Year 5th Semester": { year: "3rd Year", num: 5 },
-                      "3rd Year 6th Semester": { year: "3rd Year", num: 6 },
-                      "4th Year 7th Semester": { year: "4th Year", num: 7 },
-                      "4th Year 8th Semester": { year: "4th Year", num: 8 },
-                    };
-                    if (semMap[val]) { setAddSemYear(semMap[val].year); setAddSemNumber(semMap[val].num); }
+                    const semester = SEMESTERS.find((s) => s.label === val);
+                    if (semester) { setAddSemYear(semester.year); setAddSemNumber(semester.number); }
                   }}
                   className="field-select"
                 >
                   <option value="">— Select a semester —</option>
-                  {["1st Year 1st Semester","1st Year 2nd Semester","2nd Year 3rd Semester","2nd Year 4th Semester","3rd Year 5th Semester","3rd Year 6th Semester","4th Year 7th Semester","4th Year 8th Semester"].map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                  {SEMESTERS.map(({ label, title }) => (
+                    <option key={label} value={label}>{title}</option>
                   ))}
                 </select>
               </div>
@@ -2809,8 +2801,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               <label htmlFor="my-semester" className="field-label">Semester</label>
               <select id="my-semester" name="semester" required defaultValue="" className="field-select">
                 <option value="">Select a semester</option>
-                {SEMESTERS.map(({ label, number }) => (
-                  <option key={number} value={number}>{label}</option>
+                {SEMESTERS.map(({ number, title }) => (
+                  <option key={number} value={number}>{title}</option>
                 ))}
               </select>
             </div>

@@ -191,8 +191,8 @@ export function UsersPage({ me }: { me: Member }) {
                     onChange={(e) => setNewSemester(e.target.value)}
                   >
                     <option value="">{newRole === "cr" ? "Select a semester" : "Not chosen"}</option>
-                    {SEMESTERS.map(({ number, label }) => (
-                      <option key={number} value={number}>{label}</option>
+                    {SEMESTERS.map(({ number, title }) => (
+                      <option key={number} value={number}>{title}</option>
                     ))}
                   </select>
                 </div>
