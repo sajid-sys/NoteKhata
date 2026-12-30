@@ -18,10 +18,14 @@ class MeController extends ApiController
 
         $member = Member::firstOrCreate(['id' => $actor->uid], ['role' => $actor->assignedRole, 'semester' => $actor->semester]);
         $member->fill([
-            'name' => mb_substr(trim($actor->displayName ?? ''), 0, 255) ?: null,
+            // The name given at registration, until they change it on their profile.
+            'name' => $member->name ?? (mb_substr(trim($actor->displayName ?? ''), 0, 255) ?: null),
             'email' => $actor->email === null ? null : mb_substr($actor->email, 0, 255),
             'email_verified' => $actor->emailVerified,
         ]);
+        if (array_key_exists('name', $body)) {
+            $member->name = Input::text($body['name'], 'name', 120);
+        }
         if (array_key_exists('semester', $body)) {
             $semester = Input::semesterNumber($body['semester']);
             // It decides which notes they can open, so changing it is up to an admin.

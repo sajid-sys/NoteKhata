@@ -288,6 +288,20 @@ class RolesTest extends TestCase
         $this->assertSame(1, Member::find('cr')->semester);
     }
 
+    public function test_a_name_changed_on_the_profile_is_kept_and_used(): void
+    {
+        $this->send('top', 'POST', 'me', ['x' => 1])->assertJsonPath('data.name', 'top');
+        $this->send('top', 'POST', 'me', ['name' => '  Site Admin '])->assertOk()->assertJsonPath('data.name', 'Site Admin');
+        $this->send('top', 'POST', 'me', ['x' => 1])->assertJsonPath('data.name', 'Site Admin'); // signing in again
+        foreach (['', '  ', null, str_repeat('x', 121)] as $name) {
+            $this->send('top', 'POST', 'me', ['name' => $name])->assertStatus(400);
+        }
+
+        $id = $this->upload('top', $this->sem1)->assertJsonPath('data.uploadedBy', 'Site Admin')->json('data.id');
+        $this->send('top', 'PATCH', 'files', ['id' => $id, 'title' => 'New']);
+        $this->send('top', 'GET', "files/history?fileId={$id}")->assertJsonPath('data.0.editorName', 'Site Admin');
+    }
+
     public function test_an_allowed_cr_changes_only_the_semester_of_students(): void
     {
         $set = fn (string $as, string $id, array $fields) => $this->send($as, 'PATCH', 'users', ['id' => $id, ...$fields]);

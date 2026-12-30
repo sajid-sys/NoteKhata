@@ -45,7 +45,7 @@ export interface Member {
 export const DEPARTMENTS = ["CSE", "EEE", "Civil", "Mechanical"] as const;
 
 /** What people may change about themselves. */
-export type ProfileChanges = Partial<Pick<Member, "semester" | "department" | "session">>;
+export type ProfileChanges = Partial<Pick<Member, "name" | "semester" | "department" | "session">>;
 
 export const ROLE_LABELS: Record<Role, string> = { student: "Student", cr: "CR", teacher: "Teacher", admin: "Admin" };
 

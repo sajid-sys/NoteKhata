@@ -40,11 +40,11 @@ final class Actor
         private readonly bool $managesStudents = false,
     ) {}
 
-    /** The same person with the role and semester saved for them. */
+    /** The same person with what is saved about them: name, role, semester and permissions. */
     public function withMember(?Member $member): self
     {
         return $member
-            ? new self($this->uid, $this->email, $this->displayName, $this->emailVerified, $member->role, $member->semester, $member->full_access, $member->manages_students)
+            ? new self($this->uid, $this->email, $member->name ?? $this->displayName, $this->emailVerified, $member->role, $member->semester, $member->full_access, $member->manages_students)
             : $this;
     }
 

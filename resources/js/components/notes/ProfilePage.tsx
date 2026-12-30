@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Loader2, Pencil, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { DEPARTMENTS, ROLE_LABELS, type Member, type ProfileChanges } from "@/lib/api";
 import { semesterTitle } from "@/lib/notesRoutes";
 
@@ -20,6 +21,7 @@ interface Props {
 /** The signed-in person's own details. */
 export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Props) {
   const [isEditing, setIsEditing] = useState(false);
+  const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
   const [session, setSession] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -31,6 +33,7 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Pro
   if (me.session && !sessions.includes(me.session)) sessions.push(me.session);
 
   const beginEdit = () => {
+    setName(me.name ?? "");
     setDepartment(me.department ?? "");
     setSession(me.session ?? "");
     setError(null);
@@ -42,7 +45,7 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Pro
     setIsSaving(true);
     setError(null);
     try {
-      await onSave({ department: department || null, ...(!isTeacher && { session: session || null }) });
+      await onSave({ name, department: department || null, ...(!isTeacher && { session: session || null }) });
       setIsEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Your profile could not be saved");
@@ -74,7 +77,14 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Pro
       </div>
 
       <dl className="divide-y rounded-xl border bg-card">
-        {row("Name", me.name || notSet)}
+        {row(
+          "Name",
+          isEditing ? (
+            <Input id="profile-name" required maxLength={120} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+          ) : me.name || notSet,
+          undefined,
+          isEditing ? "profile-name" : undefined,
+        )}
         {row("Email", me.email || notSet)}
         {row("Role", me.isTopAdmin ? "Top admin" : ROLE_LABELS[me.role], [me.fullAccess && "Full access to your semester.", me.managesStudents && "Can change student semesters."].filter(Boolean).join(" "))}
         {row(

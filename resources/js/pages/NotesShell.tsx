@@ -2,10 +2,11 @@
 
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useCanGoBack, usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Calendar,
   Check,
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -306,6 +307,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
     [router, hrefFor]
   );
 
+  const canGoBack = useCanGoBack();
+
   /** Semester is a filter, not a destination: replace, don't stack history. */
   const setSelectedSemester = useCallback(
     (label: string | null) => {
@@ -366,6 +369,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   // Role and semester of the signed-in person. The server decides what they
   // may do; this only hides what they cannot use.
   const [me, setMe] = useState<Member | null>(null);
+  const myName = me?.name || currentUser?.displayName;
   const isAdmin = me?.role === "admin";
   // The top admin can let a CR manage the folders of their own semester
   const canManageFolders = isAdmin || !!me?.fullAccess;
@@ -1124,7 +1128,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           year: newFileYear,
           type: newFileType,
           uploadedBy: currentUser
-            ? (currentUser.displayName || currentUser.email || "Anonymous Student")
+            ? (myName || currentUser.email || "Anonymous Student")
             : (newFileUploader || "Anonymous Student"),
           driveId: extractedId,
           color: targetColor,
@@ -1274,6 +1278,19 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       setAddSemNumber(semesterNumber ?? 1);
     }
     setIsAddSemesterOpen(true);
+  };
+
+  /** The previous page; for a page opened from a link, the one above it. */
+  const goBack = () => {
+    if (canGoBack) {
+      router.back();
+      return;
+    }
+    const parent = breadcrumbs.at(-2);
+    const above: NotesTarget = selectedFolderId
+      ? parent ? { view: "files", folderId: parent.id } : { view: "files" }
+      : courseCodeParam ? { view: "courses" } : { view: "dashboard" };
+    router.replace(hrefFor(above), { scroll: false });
   };
 
   const openSignIn = () => {
@@ -1508,16 +1525,29 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       <div className="flex min-w-0 flex-1 flex-col">
         {/* --- Top bar --- */}
         <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card px-4 md:px-8">
+          {/* Phones have room for one of the two: the logo on the dashboard, Back elsewhere */}
+          {(canGoBack || activeTab !== "dashboard") && (
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Back"
+              title="Back"
+              className={`size-10 shrink-0 ${activeTab === "dashboard" ? "hidden lg:inline-flex" : ""}`}
+              onClick={goBack}
+            >
+              <ArrowLeft />
+            </Button>
+          )}
           <Link
             href="/"
             aria-label="College website"
-            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-deep font-serif text-lg text-accent outline-none focus-visible:ring-3 focus-visible:ring-ring/50 lg:hidden"
+            className={`size-10 shrink-0 items-center justify-center rounded-lg bg-deep font-serif text-lg text-accent outline-none focus-visible:ring-3 focus-visible:ring-ring/50 lg:hidden ${activeTab === "dashboard" ? "flex" : "hidden"}`}
           >
             N
           </Link>
           <form
             role="search"
-            className="relative w-full max-w-md"
+            className="relative mr-auto w-full max-w-md"
             onSubmit={(event) => {
               event.preventDefault();
               // Results are listed in the file browser.
@@ -1545,7 +1575,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               <Button variant="ghost" aria-label="Your profile" title={currentUser.email ?? undefined} onClick={() => navigate({ view: "profile" })}>
                 <UserRound />
                 <span className="hidden max-w-48 truncate md:inline">
-                  {currentUser.displayName || currentUser.email?.split("@")[0] || "Student"}
+                  {myName || currentUser.email?.split("@")[0] || "Student"}
                 </span>
               </Button>
               <Button variant="outline" onClick={handleSignOut} aria-label="Sign out">
@@ -2338,7 +2368,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   <label htmlFor="field-8" className="field-label">Your Name</label>
                   <Input id="field-8"
                     placeholder="Your full name"
-                    value={currentUser ? (currentUser.displayName || currentUser.email || "") : newFileUploader}
+                    value={currentUser ? (myName || currentUser.email || "") : newFileUploader}
                     onChange={(e) => setNewFileUploader(e.target.value)}
                     disabled={!!currentUser}
                   />

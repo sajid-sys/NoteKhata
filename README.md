@@ -64,7 +64,7 @@ A CR with full access also edits every note in their semester. It ends at once
 when the top admin takes it back, or when their role or semester changes.
 
 Everyone has a profile at `/notes/profile` with their name, role, department,
-session and semester. They fill in the department and session themselves.
+session and semester. They can change the name, department and session themselves.
 
 ## Demo accounts
 
