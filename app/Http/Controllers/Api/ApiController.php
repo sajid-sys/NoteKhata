@@ -4,13 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\ApiException;
 use App\Support\Actor;
+use App\Support\Exclusive;
 use App\Support\SupabaseAuth;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 
 abstract class ApiController
@@ -59,13 +58,9 @@ abstract class ApiController
         return $actor;
     }
 
-    /**
-     * Runs a check-then-write sequence with no other writer in between, so
-     * duplicate and cycle checks hold when requests arrive together.
-     */
     protected function exclusively(Closure $write): mixed
     {
-        return Cache::lock('notes-write', 15)->block(10, fn () => DB::transaction($write));
+        return Exclusive::run($write);
     }
 
     /**

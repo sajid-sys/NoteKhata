@@ -80,9 +80,22 @@ resolve it, reject it with a reason, or forward it to the admins.
   uploader is not told who sent it.
 - One open report per person for each note, and 5 reports a day.
 
-There are no alerts yet; people see new reports when they open the portal. The
-3-day rule is applied whenever someone loads reports, so it needs no cron job.
 `SPRINTS.md` has the plan for what comes next.
+
+## Notifications
+
+The bell in the top bar lists what someone was told, and checks for more every
+minute while the page is in view. They are kept for 90 days.
+
+| Who | Is told when |
+| --- | --- |
+| Students of the semester | a CR or teacher adds a note (not for edits) |
+| CRs of the semester | a note is reported, and again after 2 days without an answer |
+| CR | their note is reported, or a teacher edits it |
+| Teacher | their note is reported |
+| Admins | a report is forwarded |
+| Top admin | a CR did not answer in 3 days, or the note has no CR |
+| Who sent the report | it is forwarded, resolved, rejected or not answered |
 
 ## Demo accounts
 
@@ -116,6 +129,16 @@ php artisan migrate --force
 php artisan optimize
 ```
 
+Add one cron job, so reminders are sent on time and old notifications are
+removed:
+
+```
+* * * * * cd /path/to/site && php artisan schedule:run >> /dev/null 2>&1
+```
+
+Without it the 2-day and 3-day steps still happen, but only once someone signed
+in has the portal open.
+
 Hosting without Node works too: run `npm run build` on your PC and upload
 `public/build` and `bootstrap/ssr`. The site must use HTTPS.
 
@@ -127,6 +150,7 @@ Hosting without Node works too: run `npm run build` on your PC and upload
 | `app/Support/Input.php` | Validation rules and error messages |
 | `app/Support/Actor.php` | Who may add, edit and delete what |
 | `app/Models/Report.php` | Who handles which reports, and the deadlines |
+| `app/Support/Notify.php` | Who is told about what |
 | `app/Support/SupabaseAuth.php` | Sign-in token checks |
 | `resources/js/pages/` | The React screens |
 | `resources/js/next/` | Small stand-ins for `next/link`, `next/image` and `next/navigation` |

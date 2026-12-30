@@ -1,8 +1,9 @@
 <?php
 
-use Illuminate\Foundation\Inspiring;
-use Illuminate\Support\Facades\Artisan;
+use App\Models\Notice;
+use App\Support\ReportDeadlines;
+use Illuminate\Support\Facades\Schedule;
 
-Artisan::command('inspire', function () {
-    $this->comment(Inspiring::quote());
-})->purpose('Display an inspiring quote');
+// These run only if the host calls `php artisan schedule:run` every minute.
+Schedule::call(fn () => ReportDeadlines::apply())->name('report-deadlines')->everyFiveMinutes();
+Schedule::command('model:prune', ['--model' => [Notice::class]])->daily();

@@ -45,6 +45,7 @@ import {
 } from "@/lib/auth";
 import { driveIdFrom, fetchWithAuth, getAuthHeaders, sendWithAuth, type Member, type ProfileChanges } from "@/lib/api";
 import { EditNoteDialog, NoteHistoryDialog } from "@/components/notes/NoteDialogs";
+import { NotificationBell } from "@/components/notes/NotificationBell";
 import { ProfilePage } from "@/components/notes/ProfilePage";
 import { ReportDialog } from "@/components/notes/ReportDialog";
 import { ReportsPage } from "@/components/notes/ReportsPage";
@@ -413,6 +414,14 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
     setWaitingReports(0);
     if (me && me.role !== "student") loadWaitingReports().catch((err) => console.error("Failed to count the reports:", err));
   }, [me?.id, me?.role, me?.semester, loadWaitingReports]);
+
+  // Goes up when a notification opens the reports, so the page loads them again
+  const [reportsVisit, setReportsVisit] = useState(0);
+  const openNotice = (href: string) => {
+    if (href.startsWith("/notes/reports")) setReportsVisit((visit) => visit + 1);
+    else resetFileFilters();
+    router.push(href, { scroll: false });
+  };
 
   const chooseMySemester = async (number: number) => {
     try {
@@ -1605,15 +1614,22 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
             </span>
           ) : currentUser ? (
             <div className="flex shrink-0 items-center gap-2">
+              {me && (
+                <NotificationBell
+                  key={me.id}
+                  onOpen={openNotice}
+                  onNew={() => { if (me.role !== "student") void loadWaitingReports(); }}
+                />
+              )}
               <Button variant="ghost" aria-label="Your profile" title={currentUser.email ?? undefined} onClick={() => navigate({ view: "profile" })}>
                 <UserRound />
                 <span className="hidden max-w-48 truncate md:inline">
                   {myName || currentUser.email?.split("@")[0] || "Student"}
                 </span>
               </Button>
-              <Button variant="outline" onClick={handleSignOut} aria-label="Sign out">
-                <LogOut />
-                <span className="hidden sm:inline">Sign out</span>
+              {/* On phones this is on the profile page */}
+              <Button variant="outline" className="hidden sm:inline-flex" onClick={handleSignOut}>
+                <LogOut /> Sign out
               </Button>
             </div>
           ) : (
@@ -2058,8 +2074,9 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           {activeTab === "reports" &&
             (me ? (
               <ReportsPage
-                key={`${me.id} ${me.role}`}
+                key={`${me.id} ${me.role} ${reportsVisit}`}
                 me={me}
+                showMine={searchParams.get("tab") === "mine"}
                 onOpenFolder={(id) => { resetFileFilters(); navigate({ view: "files", folderId: id }); }}
                 onChanged={() => void loadWaitingReports()}
               />
@@ -2084,6 +2101,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                 onManageUsers={() => navigate({ view: "users" })}
                 waitingReports={waitingReports}
                 onShowReports={() => navigate({ view: "reports" })}
+                onSignOut={() => void handleSignOut()}
               />
             ) : (
               <div className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-dashed border-input px-4 py-12 text-center text-muted-foreground">

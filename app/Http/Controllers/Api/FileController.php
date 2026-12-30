@@ -8,6 +8,7 @@ use App\Models\Folder;
 use App\Models\NoteEdit;
 use App\Support\Actor;
 use App\Support\Input;
+use App\Support\Notify;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -70,6 +71,7 @@ class FileController extends ApiController
             ]);
             $file->save();
             Folder::recount($folderId);
+            Notify::noteAdded($file, $actor);
 
             return $file;
         });
@@ -175,7 +177,7 @@ class FileController extends ApiController
         return $file;
     }
 
-    /** Keeps the old values of an unsaved change. */
+    /** Keeps the old values of an unsaved change, and tells the uploader if a teacher made it. */
     private function remember(DocFile $file, Actor $actor): void
     {
         $changes = [];
@@ -189,6 +191,7 @@ class FileController extends ApiController
                 'editor_name' => $actor->name(),
                 'changes' => $changes,
             ]);
+            Notify::noteEdited($file, $actor);
         }
     }
 

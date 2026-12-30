@@ -8,7 +8,7 @@ or change them here first.
 | --- | --- |
 | 1. Roles and permissions | Built, final check with real accounts left |
 | 2. Reports | Built, final check with real accounts left |
-| 3. Notifications in the site | Not started |
+| 3. Notifications in the site | Built, final check with real accounts left |
 | 4. Pop-ups on phones and computers | Not started |
 | 5. Trial and launch | Not started |
 
@@ -56,20 +56,31 @@ Left:
 
 ## Sprint 3: Notifications in the site
 
-- [ ] Bell with an unread count, and a list of notifications
-- [ ] Students of a semester: a CR or Teacher added a note (not for edits)
-- [ ] Reporter: the status of their report changed
-- [ ] CR: new report, the 2-day reminder, and a Teacher edited their note
-- [ ] Teacher: a note they uploaded was reported
-- [ ] Admins: a report was forwarded
-- [ ] Top admin: a CR did not answer, or the semester has no CR
-- [ ] Send in the background, with a scheduled task for the 2-day and 3-day steps
+- [x] Bell with an unread count, and a list of notifications
+- [x] Students of a semester: a CR or Teacher added a note (not for edits)
+- [x] Reporter: the status of their report changed
+- [x] CR: new report, the 2-day reminder, and a Teacher edited their note
+- [x] Teacher: a note they uploaded was reported
+- [x] Admins: a report was forwarded
+- [x] Top admin: a CR did not answer, or the semester has no CR
+- [x] Scheduled task for the 2-day and 3-day steps
 
-Needs a host that can run a cron job.
+Rules:
+
+- Nobody is told about their own actions.
+- No notification names the person who sent a report.
+- Notes added by an admin are not announced.
+- Notifications are removed after 90 days.
+
+Left:
+
+- [ ] Add the cron job on the live host (see Going live in `README.md`)
+- [ ] Check with real accounts that each role gets the right notifications
 
 ## Sprint 4: Pop-ups on phones and computers
 
 - [ ] Web Push, so notifications show while the site is closed
+- [ ] Send in the background, so adding a note stays fast
 - [ ] Ask for permission only after the person turns it on
 - [ ] Tapping a notification opens the note or report
 - [ ] On and off settings for each kind

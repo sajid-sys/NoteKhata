@@ -25,6 +25,21 @@ class Member extends Record
         return self::get(['id', 'email', 'email_verified'])->filter->isTopAdmin()->modelKeys();
     }
 
+    /** @return list<string> everyone who is an admin, on the Users page or in .env */
+    public static function adminIds(): array
+    {
+        return array_values(array_unique([...self::where('role', 'admin')->pluck('id'), ...self::topAdminIds()]));
+    }
+
+    /**
+     * @param  list<int>  $semesters
+     * @return list<string> the students or CRs of these semesters
+     */
+    public static function idsIn(string $role, array $semesters): array
+    {
+        return self::where('role', $role)->whereIn('semester', $semesters)->whereNotIn('id', self::topAdminIds())->pluck('id')->all();
+    }
+
     /** @return array<string, mixed> */
     public function toApi(): array
     {

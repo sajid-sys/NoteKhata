@@ -40,15 +40,17 @@ function describe(event: ReportEvent): string {
 
 interface Props {
   me: Member;
+  /** Start on the reports this person sent, as links from their notifications do. */
+  showMine: boolean;
   onOpenFolder: (id: string) => void;
   /** Something was handled, so the number in the menu may be out of date. */
   onChanged: () => void;
 }
 
 /** Reports to check, for CRs, teachers and admins, and the ones someone sent. */
-export function ReportsPage({ me, onOpenFolder, onChanged }: Props) {
+export function ReportsPage({ me, showMine, onOpenFolder, onChanged }: Props) {
   const tabs: Tab[] = me.role === "student" ? ["mine"] : me.role === "admin" ? ["waiting", "handled"] : ["waiting", "handled", "mine"];
-  const [tab, setTab] = useState<Tab>(tabs[0]);
+  const [tab, setTab] = useState<Tab>(showMine && tabs.includes("mine") ? "mine" : tabs[0]);
   const [reports, setReports] = useState<Report[]>([]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);

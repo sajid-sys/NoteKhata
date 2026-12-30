@@ -219,16 +219,16 @@ final class Actor
     /** The semester a folder is for; their own when several teach its course. */
     public function semesterOf(?string $folderId): ?int
     {
-        $semesters = $folderId === null ? [] : $this->semestersOf($folderId);
+        $semesters = $this->semestersOf($folderId);
 
         return in_array($this->semester, $semesters, true) ? $this->semester : ($semesters ? min($semesters) : null);
     }
 
     /** @return list<int> the semesters that teach the course this folder belongs to */
-    private function semestersOf(string $folderId): array
+    public function semestersOf(?string $folderId): array
     {
         $this->loadFolders();
-        $top = $this->folders[$folderId] ?? null;
+        $top = $this->folders[$folderId ?? ''] ?? null;
         for ($depth = 0; $top?->parent_id && $depth < 100; $depth++) {
             $top = $this->folders[$top->parent_id] ?? null;
         }

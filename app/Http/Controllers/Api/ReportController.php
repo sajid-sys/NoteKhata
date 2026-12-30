@@ -7,6 +7,7 @@ use App\Models\DocFile;
 use App\Models\Member;
 use App\Models\Report;
 use App\Support\Input;
+use App\Support\ReportDeadlines;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -22,7 +23,7 @@ class ReportController extends ApiController
         $isInbox = Input::oneOf(Input::query($request, 'box'), ['mine', 'inbox'], 'box') === 'inbox';
         $state = Input::query($request, 'state');
         [$page, $limit] = Input::pagination($request);
-        $this->forwardUnanswered();
+        ReportDeadlines::apply();
 
         $query = $isInbox ? Report::handledBy($actor) : Report::where('reporter_id', $actor->uid);
         if ($isInbox && $state === 'waiting') {
@@ -85,7 +86,7 @@ class ReportController extends ApiController
                 'status' => 'open',
             ]);
             $report->record('sent', $actor);
-            if ($semester === null || ! Member::where(['role' => 'cr', 'semester' => $semester])->exists()) {
+            if ($semester === null || ! Member::idsIn('cr', [$semester])) {
                 $report->forward('no-cr');
             }
 
@@ -105,7 +106,7 @@ class ReportController extends ApiController
         if ($action === 'reject' && $message === null) {
             throw ApiException::invalid('Say why you reject this report');
         }
-        $this->forwardUnanswered();
+        ReportDeadlines::apply();
 
         $report = $this->exclusively(function () use ($actor, $id, $action, $message) {
             $report = Report::handledBy($actor)->find($id) ?? throw ApiException::notFound('Report not found');
@@ -130,13 +131,5 @@ class ReportController extends ApiController
         });
 
         return $this->ok($report->toApi($actor, true, $this->onlyReadable(DocFile::query(), $actor, 'folder_id')->find($report->file_id)));
-    }
-
-    /** Runs before every read and change, so the deadline holds without a scheduled task. */
-    private function forwardUnanswered(): void
-    {
-        if (Report::unanswered()->exists()) {
-            $this->exclusively(fn () => Report::unanswered()->get()->each->forward('unanswered'));
-        }
     }
 }

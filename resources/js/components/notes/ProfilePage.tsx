@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Flag, Loader2, Pencil, Users } from "lucide-react";
+import { Flag, Loader2, LogOut, Pencil, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DEPARTMENTS, ROLE_LABELS, type Member, type ProfileChanges } from "@/lib/api";
@@ -19,10 +19,11 @@ interface Props {
   /** Reports this person still has to check. */
   waitingReports: number;
   onShowReports: () => void;
+  onSignOut: () => void;
 }
 
 /** The signed-in person's own details. */
-export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers, waitingReports, onShowReports }: Props) {
+export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers, waitingReports, onShowReports, onSignOut }: Props) {
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
@@ -130,7 +131,7 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers, waiti
           </Button>
         </div>
       ) : (
-        // Phones have no room for these two in the bottom menu.
+        // Phones have no room for these in the menus.
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" onClick={onShowReports}>
             <Flag /> {me.role === "student" ? "My reports" : waitingReports ? `Reports (${waitingReports} to check)` : "Reports"}
@@ -140,6 +141,9 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers, waiti
               <Users /> {me.role === "admin" ? "Manage users" : "Student semesters"}
             </Button>
           )}
+          <Button type="button" variant="outline" className="sm:hidden" onClick={onSignOut}>
+            <LogOut /> Sign out
+          </Button>
         </div>
       )}
     </form>

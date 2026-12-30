@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Support\Actor;
+use App\Support\Notify;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -21,7 +22,7 @@ class Report extends Record
 
     public const FORWARD_AFTER_DAYS = 3;
 
-    protected $casts = ['semester' => 'integer'];
+    protected $casts = ['semester' => 'integer', 'reminded_at' => 'datetime'];
 
     public function events(): HasMany
     {
@@ -63,6 +64,11 @@ class Report extends Record
         $query->where('status', 'open')->where('created_at', '<=', now()->subDays(self::FORWARD_AFTER_DAYS));
     }
 
+    public function scopeDueForReminder(Builder $query): void
+    {
+        $query->where('status', 'open')->whereNull('reminded_at')->where('created_at', '<=', now()->subDays(self::REMIND_AFTER_DAYS));
+    }
+
     /**
      * What someone who handles this report may do with it. Nobody but the top
      * admin closes a report about their own note.
@@ -82,6 +88,7 @@ class Report extends Record
         ];
     }
 
+    /** Adds a step to the history and tells the people it concerns. */
     public function record(string $action, ?Actor $actor = null, ?string $message = null): void
     {
         $this->events()->create([
@@ -92,6 +99,7 @@ class Report extends Record
             'actor_role' => $actor?->role(),
             'message' => $message,
         ]);
+        Notify::report($this, $action, $actor);
     }
 
     /** @param string $as forwarded, unanswered or no-cr */
