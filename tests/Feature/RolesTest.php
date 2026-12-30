@@ -1,0 +1,258 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Course;
+use App\Models\DocFile;
+use App\Models\Folder;
+use App\Models\Member;
+use App\Models\NoteEdit;
+use App\Models\Semester;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+class RolesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const PLACE = ['department' => 'CSE', 'year' => '1st Year', 'color' => 'blue'];
+
+    private Folder $sem1;
+
+    private Folder $sem2;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['fec.dev_auth' => true, 'fec.admin_emails' => 'top@example.com', 'fec.admin_uids' => '']);
+
+        foreach ([1, 2] as $number) {
+            Semester::create(['label' => "S{$number}", 'year' => '1st Year', 'sem_number' => $number]);
+            Course::create(['code' => "CSE-{$number}", 'title' => 'Course', 'department' => 'CSE', 'semester_label' => "S{$number}"]);
+        }
+        $this->sem1 = Folder::create([...self::PLACE, 'name' => 'One', 'course_code' => 'CSE-1']);
+        $this->sem2 = Folder::create([...self::PLACE, 'name' => 'Two', 'course_code' => 'CSE-2']);
+
+        foreach (['cr' => 1, 'cr1b' => 1, 'cr2' => 2] as $id => $semester) {
+            Member::create(['id' => $id, 'role' => 'cr', 'semester' => $semester]);
+        }
+        foreach (['teacher', 'teacher2'] as $id) {
+            Member::create(['id' => $id, 'role' => 'teacher']);
+        }
+        Member::create(['id' => 'admin', 'role' => 'admin']);
+        Member::create(['id' => 'student', 'role' => 'student', 'semester' => 1]);
+    }
+
+    private function send(string $as, string $method, string $path, array $body = []): TestResponse
+    {
+        return $this->json($method, "/api/{$path}", $body, ['Authorization' => "Bearer dev:{$as}:{$as}@example.com"]);
+    }
+
+    private function upload(string $as, ?Folder $folder, array $fields = []): TestResponse
+    {
+        return $this->send($as, 'POST', 'files', [
+            ...self::PLACE, 'title' => 'Note', 'subject' => 'X', 'type' => 'Notes', 'driveId' => 'old-link', 'folderId' => $folder?->id, ...$fields,
+        ]);
+    }
+
+    public function test_who_can_upload_where(): void
+    {
+        foreach (['student' => [403, 403], 'nobody' => [403, 403], 'cr' => [201, 403], 'cr2' => [403, 201], 'teacher' => [201, 201], 'admin' => [201, 201]] as $who => [$one, $two]) {
+            $this->upload($who, $this->sem1)->assertStatus($one);
+            $this->upload($who, $this->sem2)->assertStatus($two);
+        }
+
+        $child = Folder::create([...self::PLACE, 'name' => 'Child', 'parent_id' => $this->sem1->id]);
+        $this->upload('cr', $child)->assertCreated();
+        $this->upload('cr2', $child)->assertForbidden();
+
+        // Naming a new subject must not create a folder for a CR or teacher.
+        foreach (['cr', 'teacher'] as $who) {
+            $this->upload($who, null, ['courseCode' => 'CSE-1', 'subject' => 'New'])->assertStatus(400);
+        }
+        $this->upload('cr2', null, ['courseCode' => 'CSE-1', 'subject' => 'One'])->assertForbidden();
+        $this->assertSame(3, Folder::count());
+    }
+
+    public function test_only_admins_change_folders_courses_and_semesters(): void
+    {
+        $folder = [...self::PLACE, 'name' => 'New', 'courseCode' => 'CSE-1'];
+        $course = ['code' => 'CSE-1', 'title' => 'Course', 'department' => 'CSE', 'semesterLabel' => 'S1'];
+        $semester = ['label' => 'S1', 'year' => '1st Year', 'semNumber' => 1];
+
+        foreach (['student', 'cr', 'teacher'] as $who) {
+            $this->send($who, 'POST', 'folders', $folder)->assertForbidden();
+            $this->send($who, 'POST', 'folders', [...$folder, 'parentId' => $this->sem1->id])->assertForbidden();
+            $this->send($who, 'PATCH', 'folders', ['id' => $this->sem1->id, 'name' => 'Renamed'])->assertForbidden();
+            $this->send($who, 'DELETE', 'folders', ['id' => $this->sem1->id])->assertForbidden();
+            $this->send($who, 'POST', 'courses', $course)->assertForbidden();
+            $this->send($who, 'POST', 'semesters', $semester)->assertForbidden();
+            $this->send($who, 'GET', 'users')->assertForbidden();
+            $this->send($who, 'PATCH', 'users', ['id' => $who, 'role' => 'admin'])->assertForbidden();
+        }
+        $this->send('admin', 'POST', 'folders', $folder)->assertCreated();
+        $this->send('admin', 'POST', 'courses', $course)->assertOk();
+        $this->send('admin', 'POST', 'semesters', $semester)->assertOk();
+    }
+
+    public function test_who_can_edit_and_delete_notes(): void
+    {
+        $ids = [];
+        foreach (['cr', 'teacher', 'admin'] as $owner) {
+            $ids[$owner] = $this->upload($owner, $this->sem1)->json('data.id');
+        }
+        $editors = [
+            'cr' => ['cr', 'teacher', 'teacher2', 'admin'],
+            'teacher' => ['teacher', 'admin'],
+            'admin' => ['admin'],
+        ];
+
+        foreach ($ids as $owner => $id) {
+            foreach (['student', 'cr', 'cr1b', 'cr2', 'teacher', 'teacher2', 'admin'] as $who) {
+                $allowed = in_array($who, $editors[$owner], true);
+                $this->send($who, 'PATCH', 'files', ['id' => $id, 'title' => "By {$who}"])->assertStatus($allowed ? 200 : 403);
+                $this->send($who, 'GET', "files/history?fileId={$id}")->assertStatus($allowed ? 200 : 403);
+                $flags = collect($this->send($who, 'GET', "files?folderId={$this->sem1->id}")->json('data'))->firstWhere('id', $id);
+                $this->assertSame([$allowed, $who === 'admin'], [$flags['canManage'], $flags['canDelete']], "{$who} on a note by {$owner}");
+                if ($who !== 'admin') {
+                    $this->send($who, 'DELETE', 'files', ['id' => $id])->assertForbidden();
+                }
+            }
+        }
+        $this->send('admin', 'DELETE', 'files', ['id' => $ids['cr']])->assertOk();
+    }
+
+    public function test_a_note_moves_only_to_folders_the_editor_may_use(): void
+    {
+        $id = $this->upload('cr', $this->sem1)->json('data.id');
+        $loose = Folder::create([...self::PLACE, 'name' => 'Loose']);
+        $move = fn (string $who, ?string $folderId) => $this->send($who, 'PATCH', 'files', ['id' => $id, 'folderId' => $folderId]);
+
+        $move('cr', $this->sem2->id)->assertForbidden();
+        $move('cr', null)->assertStatus(400);
+        $move('teacher', $loose->id)->assertStatus(400);
+        $move('teacher', $this->sem2->id)->assertOk();
+        // Now outside the CR's semester.
+        $this->send('cr', 'PATCH', 'files', ['id' => $id, 'title' => 'X'])->assertForbidden();
+    }
+
+    public function test_edits_are_remembered_and_keep_the_uploader(): void
+    {
+        $id = $this->upload('cr', $this->sem1)->json('data.id');
+        $this->send('teacher', 'PATCH', 'files', ['id' => $id, 'title' => 'Note', 'driveId' => 'new-link', 'folderId' => $this->sem2->id])
+            ->assertOk()->assertJsonPath('data.uploadedBy', 'cr');
+        $this->send('teacher', 'PATCH', 'files', ['id' => $id, 'title' => 'Note'])->assertOk(); // nothing changed
+
+        $this->send('admin', 'GET', "files/history?fileId={$id}")
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.editorName', 'teacher')
+            ->assertJsonPath('data.0.changes.driveId', ['from' => 'old-link', 'to' => 'new-link'])
+            ->assertJsonMissingPath('data.0.changes.title')
+            ->assertJsonPath("folders.{$this->sem1->id}", 'One')
+            ->assertJsonMissingPath('data.0.editorId');
+        $this->assertSame('cr', DocFile::find($id)->owner_role);
+        $this->assertSame(1, NoteEdit::count());
+    }
+
+    public function test_students_open_their_semester_and_earlier_ones_only(): void
+    {
+        $child = Folder::create([...self::PLACE, 'name' => 'Two child', 'parent_id' => $this->sem2->id]);
+        $loose = Folder::create([...self::PLACE, 'name' => 'Loose']);
+        $notes = [];
+        foreach (['sem1' => $this->sem1, 'sem2' => $this->sem2, 'child' => $child] as $key => $folder) {
+            $notes[$key] = $this->upload('admin', $folder)->json('data.id');
+        }
+        $notes['loose'] = DocFile::create([
+            ...self::PLACE, 'title' => 'Note', 'subject' => 'X', 'type' => 'Notes', 'drive_id' => 'd',
+            'uploaded_by' => 'x', 'upload_date' => '2026-01-01', 'folder_id' => $loose->id,
+        ])->id;
+        Member::create(['id' => 'second', 'semester' => 2]);
+        Member::create(['id' => 'unset']);
+
+        $early = ['folders' => ['One'], 'notes' => ['sem1']];
+        $both = ['folders' => ['One', 'Two', 'Two child'], 'notes' => ['child', 'sem1', 'sem2']];
+        $all = ['folders' => ['Loose', ...$both['folders']], 'notes' => ['child', 'loose', 'sem1', 'sem2']];
+        foreach (['student' => $early, 'cr' => $early, 'second' => $both, 'cr2' => $both, 'teacher' => $all, 'admin' => $all, 'unset' => ['folders' => [], 'notes' => []]] as $who => $expected) {
+            foreach (['', '?search=o'] as $query) {
+                $folders = collect($this->send($who, 'GET', "folders{$query}")->json('data'))->pluck('name')->sort()->values()->all();
+                $this->assertSame($expected['folders'], $folders, "{$who} folders{$query}");
+                $found = collect($this->send($who, 'GET', "files{$query}")->json('data'))->pluck('id')->map(fn ($id) => array_search($id, $notes))->sort()->values()->all();
+                $this->assertSame($expected['notes'], $found, "{$who} files{$query}");
+            }
+        }
+
+        // Opening an upcoming place directly says why, without its name or notes.
+        foreach (["parentId={$this->sem2->id}", "parentId={$child->id}", "parentId={$loose->id}", 'courseCode=cse-2'] as $query) {
+            $this->send('student', 'GET', "folders?{$query}")
+                ->assertJsonPath('locked', 'semester')->assertJsonPath('breadcrumbs', [])->assertJsonPath('course', null)->assertJsonCount(0, 'data');
+        }
+        $this->send('student', 'GET', "files?folderId={$child->id}")->assertJsonCount(0, 'data');
+        $this->send('student', 'GET', "folders?parentId={$this->sem1->id}")->assertJsonPath('locked', null)->assertJsonPath('breadcrumbs.0.name', 'One');
+        $this->send('student', 'GET', 'folders?parentId=missing')->assertJsonPath('locked', null);
+        $this->send('unset', 'GET', 'folders?parentId=null')->assertJsonPath('locked', 'choose-semester');
+
+        // Moving up a semester opens it at once.
+        $this->send('admin', 'PATCH', 'users', ['id' => 'student', 'semester' => 2])->assertOk();
+        $this->send('student', 'GET', "files?folderId={$child->id}")->assertJsonCount(1, 'data');
+    }
+
+    public function test_losing_the_role_ends_the_access_at_once(): void
+    {
+        $id = $this->upload('cr', $this->sem1)->json('data.id');
+        $this->send('admin', 'PATCH', 'users', ['id' => 'cr', 'role' => 'student'])->assertOk();
+
+        $this->upload('cr', $this->sem1)->assertForbidden();
+        $this->send('cr', 'PATCH', 'files', ['id' => $id, 'title' => 'X'])->assertForbidden();
+        // Teachers can still fix what the former CR added.
+        $this->send('teacher', 'PATCH', 'files', ['id' => $id, 'title' => 'X'])->assertOk();
+    }
+
+    public function test_signing_in_saves_the_person_as_a_student(): void
+    {
+        $this->postJson('/api/me')->assertStatus(401);
+        $this->send('new', 'POST', 'me', ['role' => 'admin'])->assertOk()
+            ->assertJsonPath('data.role', 'student')->assertJsonPath('data.semester', null)->assertJsonPath('data.email', 'new@example.com');
+        $this->send('new', 'POST', 'me', ['semester' => 3])->assertOk()->assertJsonPath('data.semester', 3);
+        $this->send('new', 'POST', 'me', ['x' => 1])->assertJsonPath('data.semester', 3);
+        $this->send('new', 'POST', 'me', ['semester' => 9])->assertStatus(400);
+        $this->send('new', 'POST', 'me', ['semester' => 4])->assertForbidden();
+        $this->send('admin', 'PATCH', 'users', ['id' => 'new', 'semester' => 4])->assertOk();
+        $this->send('cr', 'POST', 'me', ['semester' => 2])->assertForbidden();
+        $this->assertSame(1, Member::find('cr')->semester);
+    }
+
+    public function test_admins_assign_roles(): void
+    {
+        $this->send('top', 'POST', 'me', ['x' => 1])->assertJsonPath('data.isTopAdmin', true);
+        $this->assertSame('student', Member::find('top')->role); // so leaving .env ends it
+        $set = fn (string $as, string $id, array $fields) => $this->send($as, 'PATCH', 'users', ['id' => $id, ...$fields]);
+
+        $set('admin', 'student', ['role' => 'cr', 'semester' => null])->assertStatus(400);
+        $set('admin', 'student', ['role' => 'cr', 'semester' => 2])->assertOk()->assertJsonPath('data.semester', 2);
+        $set('admin', 'student', ['role' => 'teacher'])->assertOk()->assertJsonPath('data.semester', null);
+        $set('admin', 'student', ['role' => 'boss'])->assertStatus(400);
+        $set('admin', 'missing', ['role' => 'cr'])->assertNotFound();
+
+        $set('admin', 'student', ['role' => 'admin'])->assertForbidden();
+        $set('admin', 'admin', ['role' => 'student'])->assertForbidden();
+        $set('admin', 'top', ['role' => 'student'])->assertForbidden();
+        $set('top', 'top', ['role' => 'student'])->assertForbidden();
+        $set('top', 'student', ['role' => 'admin'])->assertOk();
+        $set('admin', 'student', ['role' => 'student'])->assertForbidden();
+        $set('top', 'admin', ['role' => 'student'])->assertOk();
+        $this->send('admin', 'GET', 'users')->assertForbidden();
+    }
+
+    public function test_the_user_list_can_be_searched_and_filtered(): void
+    {
+        $this->send('top', 'POST', 'me', ['x' => 1]);
+        $ids = fn (string $query) => collect($this->send('top', 'GET', "users?{$query}")->assertOk()->json('data'))->pluck('id')->sort()->values()->all();
+
+        $this->assertSame(['admin', 'top'], $ids('role=admin'));
+        $this->assertSame(['student'], $ids('role=student'));
+        $this->assertSame(['cr', 'cr1b', 'cr2'], $ids('role=cr'));
+        $this->assertSame(['top'], $ids('search=TOP@'));
+        $this->assertCount(8, $ids(''));
+    }
+}

@@ -23,8 +23,8 @@ class DocFile extends Record
             'color' => $this->color,
             ...($this->size === null ? [] : ['size' => $this->size]),
             'folderId' => $this->folder_id,
-            'canManage' => Actor::canManage($this->owner_id, $actor),
-            'canContribute' => Actor::canContribute($this->owner_id, $actor),
+            'canManage' => (bool) $actor?->canEditNote($this),
+            'canDelete' => (bool) $actor?->isAdmin(),
             ...$this->apiTimestamps(),
         ];
     }

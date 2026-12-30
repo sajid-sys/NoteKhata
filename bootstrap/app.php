@@ -25,7 +25,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // missing parentId mean different things.
         $middleware->remove([TrimStrings::class, ConvertEmptyStringsToNull::class]);
 
-        // Sign-in uses Firebase bearer tokens, so pages need no session or cookies.
+        // Sign-in uses Supabase bearer tokens, so pages need no session or cookies.
         $middleware->group('web', [SubstituteBindings::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

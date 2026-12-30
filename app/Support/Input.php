@@ -142,6 +142,8 @@ final class Input
             'color' => fn ($v) => self::oneOf($v, self::COLORS, 'color'),
         ], [
             'parentId' => fn ($v) => self::reference($v, 'parentId'),
+            'courseCode' => fn ($v) => self::optionalText($v, 'courseCode', 40),
+            'courseTitle' => fn ($v) => self::optionalText($v, 'courseTitle', 200),
         ]);
     }
 
@@ -193,12 +195,17 @@ final class Input
     {
         $label = self::text($input['label'] ?? null, 'label', 80);
         $year = self::oneOf($input['year'] ?? null, self::YEARS, 'year');
-        $number = $input['semNumber'] ?? null;
+
+        return ['label' => $label, 'year' => $year, 'semNumber' => self::semesterNumber($input['semNumber'] ?? null, 'semNumber')];
+    }
+
+    public static function semesterNumber(mixed $number, string $field = 'semester'): int
+    {
         if ((! is_int($number) && ! is_float($number)) || $number < 1 || $number > 8 || floor($number) != $number) {
-            throw ApiException::invalid('semNumber must be an integer between 1 and 8');
+            throw ApiException::invalid("{$field} must be an integer between 1 and 8");
         }
 
-        return ['label' => $label, 'year' => $year, 'semNumber' => (int) $number];
+        return (int) $number;
     }
 
     private static function collect(array $input, bool $partial, array $required, array $optional): array

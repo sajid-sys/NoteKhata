@@ -64,10 +64,15 @@ class PageController
         return $this->notes('Settings');
     }
 
+    public function users(): View
+    {
+        return $this->notes('Users');
+    }
+
     private function notes(string $title): View
     {
         return view('app', [
-            'title' => "{$title} · FEC Notes",
+            'title' => "{$title} · NoteKhata",
             'description' => self::NOTES_DESCRIPTION,
             'content' => '',
         ]);

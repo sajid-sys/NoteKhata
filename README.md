@@ -41,15 +41,41 @@ does not delete the file in Drive.
 | Variable | Purpose |
 | --- | --- |
 | `DB_*` | SQLite by default. Set `DB_CONNECTION=mysql` and the rest for MySQL. |
-| `VITE_FIREBASE_*` | Firebase web config, the same values as `NEXT_PUBLIC_FIREBASE_*`. Without it the portal is read-only. Rebuild after a change. |
-| `ADMIN_EMAILS`, `ADMIN_UIDS` | Comma-separated administrators. |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase project URL and publishable key (`sb_publishable_...`), used for sign-in only. Never the secret key. Without them the portal is read-only. Rebuild after a change. |
+| `ADMIN_EMAILS`, `ADMIN_UIDS` | Comma-separated top admins. An email counts only once it is confirmed in Supabase, so keep **Confirm email** on there. |
 | `ENABLE_DEV_AUTH` | `1` accepts `dev:<uid>:<email>` tokens when `APP_ENV` is `local` or `testing`, and turns on the demo accounts. |
+
+## Roles
+
+Everyone who signs in starts as a student. Admins change roles at `/notes/users`;
+only a top admin (from `.env`) can add or remove other admins.
+
+| | Student | CR | Teacher | Admin |
+| --- | --- | --- | --- | --- |
+| Open notes | own semester and earlier | own semester and earlier | all | all |
+| Add notes | no | own semester | any semester | yes |
+| Edit notes | no | own | own and any CR's | yes |
+| Delete notes; manage folders, courses and users | no | no | no | yes |
 
 ## Demo accounts
 
-With `ENABLE_DEV_AUTH=1` and no Firebase keys, the sign-in form accepts the
-accounts in `config/demo.php`: one administrator and two students. Registration
-stays off. They stop working once Firebase is set up or `APP_ENV=production`.
+With `ENABLE_DEV_AUTH=1` and no Supabase key, the sign-in form accepts the
+accounts in `config/demo.php`: an admin, a CR, a teacher and two students. Registration
+stays off. They stop working once Supabase is set up or `APP_ENV=production`.
+
+## Supabase
+
+Supabase handles accounts and passwords only; notes stay in this site's own
+database. In the Supabase dashboard, under Authentication:
+
+- **URL Configuration**: set the Site URL to the live address, and add
+  `<address>/notes` for the live site and for `http://localhost:8000` to the
+  redirect URLs.
+- **Sign In / Providers > Email**: keep **Confirm email** on.
+- **Emails > Templates > Confirm signup**: the email must contain
+  `{{ .Token }}`, the code people type in to confirm their address.
+- **Emails > SMTP Settings**: add an SMTP service. The built-in one only sends
+  a few emails, to members of the Supabase project.
 
 ## Going live
 
@@ -73,7 +99,7 @@ Hosting without Node works too: run `npm run build` on your PC and upload
 | `routes/`, `app/Http/Controllers/` | Pages and the `/api` endpoints |
 | `app/Support/Input.php` | Validation rules and error messages |
 | `app/Support/Actor.php` | Who may add, edit and delete what |
-| `app/Support/FirebaseAuth.php` | Sign-in token checks |
+| `app/Support/SupabaseAuth.php` | Sign-in token checks |
 | `resources/js/pages/` | The React screens |
 | `resources/js/next/` | Small stand-ins for `next/link`, `next/image` and `next/navigation` |
 

@@ -4,8 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\ApiException;
 use App\Support\Actor;
-use App\Support\FirebaseAuth;
+use App\Support\SupabaseAuth;
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -14,7 +15,7 @@ use Illuminate\Support\Facades\RateLimiter;
 
 abstract class ApiController
 {
-    public function __construct(private readonly FirebaseAuth $auth) {}
+    public function __construct(private readonly SupabaseAuth $auth) {}
 
     protected function ok(mixed $data = null, int $status = 200, array $extra = []): JsonResponse
     {
@@ -47,6 +48,17 @@ abstract class ApiController
         return $actor;
     }
 
+    /** Like writer(), for administrators only. */
+    protected function admin(Request $request, string $bucket, int $limit, string $message): Actor
+    {
+        $actor = $this->writer($request, $bucket, $limit);
+        if (! $actor->isAdmin()) {
+            throw ApiException::forbidden($message);
+        }
+
+        return $actor;
+    }
+
     /**
      * Runs a check-then-write sequence with no other writer in between, so
      * duplicate and cycle checks hold when requests arrive together.
@@ -54,6 +66,21 @@ abstract class ApiController
     protected function exclusively(Closure $write): mixed
     {
         return Cache::lock('notes-write', 15)->block(10, fn () => DB::transaction($write));
+    }
+
+    /**
+     * Leaves out what the viewer may not open yet.
+     *
+     * @template T of Builder
+     *
+     * @param  T  $query
+     * @return T
+     */
+    protected function onlyReadable(Builder $query, ?Actor $viewer, string $folderColumn): Builder
+    {
+        $readable = $viewer ? $viewer->readableFolders() : [];
+
+        return $readable === null ? $query : $query->whereIn($folderColumn, $readable);
     }
 
     protected function searchPattern(string $search): string

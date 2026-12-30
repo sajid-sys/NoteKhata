@@ -5,10 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Exceptions\ApiException;
 use App\Models\DocFile;
 use App\Models\Folder;
+use App\Models\NoteEdit;
 use App\Support\Actor;
 use App\Support\Input;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
 class FileController extends ApiController
 {
@@ -19,7 +21,7 @@ class FileController extends ApiController
         [$page, $limit] = Input::pagination($request);
         $viewer = $this->viewer($request);
 
-        $query = DocFile::query();
+        $query = $this->onlyReadable(DocFile::query(), $viewer, 'folder_id');
         if ($search !== '') {
             $query->whereRaw(
                 "(LOWER(title) LIKE ? ESCAPE '!' OR LOWER(subject) LIKE ? ESCAPE '!' OR LOWER(uploaded_by) LIKE ? ESCAPE '!')",
@@ -45,22 +47,26 @@ class FileController extends ApiController
 
     public function store(Request $request): JsonResponse
     {
-        $actor = $this->writer($request, 'files', 60);
-        $fields = Input::fileFields(Input::json($request)) + ['folderId' => null, 'size' => null];
+        $actor = $this->uploader($request);
+        $body = Input::json($request);
+        $fields = Input::fileFields($body) + ['folderId' => null, 'size' => null];
+        $courseCode = Input::optionalText($body['courseCode'] ?? null, 'courseCode', 40);
+        $courseTitle = Input::optionalText($body['courseTitle'] ?? null, 'courseTitle', 200);
 
-        $file = $this->exclusively(function () use ($fields, $actor) {
+        $file = $this->exclusively(function () use ($fields, $courseCode, $courseTitle, $actor) {
             $folderId = $fields['folderId'] === null
-                ? $this->folderForSubject($fields, $actor)->id
-                : $this->destination($fields['folderId'], $actor, 'add notes to this folder')->id;
+                ? $this->folderForSubject($fields, $courseCode, $courseTitle, $actor)->id
+                : $this->destination($fields['folderId'], $actor, 'add notes')->id;
 
             $file = (new DocFile)->fillFields([
                 ...$fields,
                 'folderId' => $folderId,
                 'size' => $fields['size'] ?? '1.0 MB',
                 // Never taken from the request: it would let users pose as others.
-                'uploadedBy' => trim($actor->displayName ?? '') ?: (trim($actor->email ?? '') ?: 'Anonymous Student'),
+                'uploadedBy' => mb_substr($this->nameOf($actor), 0, 255),
                 'uploadDate' => now()->utc()->format('Y-m-d'),
                 'ownerId' => $actor->uid,
+                'ownerRole' => $actor->role(),
             ]);
             $file->save();
             Folder::recount($folderId);
@@ -73,7 +79,7 @@ class FileController extends ApiController
 
     public function update(Request $request): JsonResponse
     {
-        $actor = $this->writer($request, 'files', 60);
+        $actor = $this->uploader($request);
         $body = Input::json($request);
         $id = Input::targetId($body, 'File');
         $fields = Input::fileFields($body, partial: true);
@@ -85,13 +91,17 @@ class FileController extends ApiController
         }
 
         $file = $this->exclusively(function () use ($id, $fields, $actor) {
-            $file = $this->managed($id, $actor, 'modify');
-            if (isset($fields['folderId'])) {
-                $this->destination($fields['folderId'], $actor, 'move a note into that folder');
+            $file = $this->editable($id, $actor);
+            if (array_key_exists('folderId', $fields) && $fields['folderId'] === null && ! $actor->isAdmin()) {
+                throw ApiException::invalid('Choose a folder for this note');
+            }
+            if (isset($fields['folderId']) && $fields['folderId'] !== $file->folder_id) {
+                $this->destination($fields['folderId'], $actor, 'move notes to a folder');
             }
 
             $previous = $file->folder_id;
             $file->fillFields($fields);
+            $this->remember($file, $actor);
             $file->updated_at = $file->freshTimestamp();
             $file->save();
 
@@ -109,11 +119,11 @@ class FileController extends ApiController
     /** Removes the note from the portal. The document in Google Drive is untouched. */
     public function destroy(Request $request): JsonResponse
     {
-        $actor = $this->writer($request, 'files', 60);
+        $this->admin($request, 'files', 60, 'Only an administrator can delete notes');
         $id = Input::targetId(Input::json($request), 'File');
 
-        $this->exclusively(function () use ($id, $actor) {
-            $file = $this->managed($id, $actor, 'delete');
+        $this->exclusively(function () use ($id) {
+            $file = DocFile::find($id) ?? throw ApiException::notFound('File not found');
             $file->delete();
             Folder::recount($file->folder_id);
         });
@@ -121,36 +131,94 @@ class FileController extends ApiController
         return $this->ok();
     }
 
-    private function managed(string $id, Actor $actor, string $verb): DocFile
+    /** Who changed a note and what it said before. Only for people who may edit it. */
+    public function history(Request $request): JsonResponse
+    {
+        $actor = $this->uploader($request);
+        $file = $this->editable(Input::targetId(['id' => Input::query($request, 'fileId')], 'File'), $actor);
+
+        $edits = NoteEdit::where('file_id', $file->id)->latest()->orderBy('id')->limit(50)->get();
+        $folders = Folder::whereIn('id', $edits->flatMap(fn (NoteEdit $edit) => $edit->changes['folderId'] ?? [])->filter()->unique())
+            ->pluck('name', 'id');
+
+        return $this->ok($edits->map(fn (NoteEdit $edit) => [
+            'id' => $edit->id,
+            'editorName' => $edit->editor_name,
+            'changes' => $edit->changes,
+            'editedAt' => $edit->created_at->utc()->format('Y-m-d\TH:i:s.v\Z'),
+        ]), extra: ['folders' => (object) $folders->all()]);
+    }
+
+    private function uploader(Request $request): Actor
+    {
+        $actor = $this->writer($request, 'files', 60);
+        if (! $actor->canUpload()) {
+            throw ApiException::forbidden('Only CRs, teachers and administrators can add or edit notes');
+        }
+
+        return $actor;
+    }
+
+    private function editable(string $id, Actor $actor): DocFile
     {
         $file = DocFile::find($id) ?? throw ApiException::notFound('File not found');
-        if (! Actor::canManage($file->owner_id, $actor)) {
-            throw ApiException::forbidden("You do not have permission to {$verb} this note");
+        if (! $actor->canEditNote($file)) {
+            throw ApiException::forbidden('You do not have permission to edit this note');
         }
 
         return $file;
     }
 
+    private function nameOf(Actor $actor): string
+    {
+        return trim($actor->displayName ?? '') ?: (trim($actor->email ?? '') ?: 'Unknown');
+    }
+
+    /** Keeps the old values of an unsaved change. */
+    private function remember(DocFile $file, Actor $actor): void
+    {
+        $changes = [];
+        foreach ($file->getDirty() as $column => $value) {
+            $changes[Str::camel($column)] = ['from' => $file->getOriginal($column), 'to' => $value];
+        }
+        if ($changes) {
+            NoteEdit::create([
+                'file_id' => $file->id,
+                'editor_id' => $actor->uid,
+                'editor_name' => mb_substr($this->nameOf($actor), 0, 255),
+                'changes' => $changes,
+            ]);
+        }
+    }
+
     private function destination(string $folderId, Actor $actor, string $action): Folder
     {
         $folder = Folder::find($folderId) ?? throw ApiException::invalid('Folder not found');
-        if (! Actor::canContribute($folder->owner_id, $actor)) {
-            throw ApiException::forbidden("You do not have permission to {$action}");
+        if (! $actor->canUploadTo($folderId)) {
+            throw ApiException::forbidden("You can only {$action} in your own semester");
+        }
+        if (! Folder::courseOf($folderId)) {
+            throw ApiException::invalid('This folder is not in a course. Move it into a course first');
         }
 
         return $folder;
     }
 
-    /** A note sent without a folder goes into a root folder named after its subject. */
-    private function folderForSubject(array $fields, Actor $actor): Folder
+    /** A note sent without a folder goes into a folder of its course, named after its subject. */
+    private function folderForSubject(array $fields, ?string $courseCode, ?string $courseTitle, Actor $actor): Folder
     {
-        $folder = Folder::twin($fields['subject'], $fields['department'], $fields['year'], null);
+        if ($courseCode === null) {
+            throw ApiException::invalid('Choose a course for this note');
+        }
+        $folder = Folder::twin(
+            $fields['subject'], $fields['department'], $fields['year'], null,
+            courseCode: $courseCode, courseTitle: $courseTitle,
+        );
         if ($folder) {
-            if (! Actor::canContribute($folder->owner_id, $actor)) {
-                throw ApiException::forbidden('A folder with this name already exists and belongs to another user');
-            }
-
-            return $folder;
+            return $this->destination($folder->id, $actor, 'add notes');
+        }
+        if (! $actor->isAdmin()) {
+            throw ApiException::invalid('Choose a folder for this note');
         }
 
         return Folder::create([
@@ -159,6 +227,8 @@ class FileController extends ApiController
             'year' => $fields['year'],
             'color' => $fields['color'],
             'parent_id' => null,
+            'course_code' => $courseCode,
+            'course_title' => $courseTitle,
             'owner_id' => $actor->uid,
         ]);
     }

@@ -11,10 +11,10 @@ final class DemoAccounts
         return app()->environment('local', 'testing') && config('fec.dev_auth');
     }
 
-    /** Whether the sign-in form uses the demo accounts. Firebase takes over once it is set up. */
+    /** Whether the sign-in form uses the demo accounts. Supabase takes over once it is set up. */
     public static function enabled(): bool
     {
-        return self::devTokensAllowed() && ! config('fec.firebase_api_key');
+        return self::devTokensAllowed() && ! (config('fec.supabase_url') && config('fec.supabase_key'));
     }
 
     public static function attempt(string $email, string $password): ?array

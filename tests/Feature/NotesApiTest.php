@@ -17,37 +17,43 @@ class NotesApiTest extends TestCase
 
     private const PLACE = ['department' => 'CSE', 'year' => '2nd Year', 'color' => 'blue'];
 
+    private const NEW_FOLDER = [...self::PLACE, 'courseCode' => 'CSE-2101'];
+
     protected function setUp(): void
     {
         parent::setUp();
-        config(['fec.dev_auth' => true, 'fec.admin_emails' => 'admin@example.com']);
+        config(['fec.dev_auth' => true, 'fec.admin_emails' => 'admin@example.com,a@b.c']);
         Http::preventStrayRequests();
     }
 
-    private function send(string $method, string $path, array $body = [], ?string $as = 'alice'): TestResponse
+    private function send(string $method, string $path, array $body = [], ?string $as = 'admin'): TestResponse
     {
         return $this->json($method, "/api/{$path}", $body, $as ? ['Authorization' => "Bearer dev:{$as}:{$as}@example.com"] : []);
     }
 
     private function folder(array $fields = [], ?string $owner = 'alice'): Folder
     {
-        return Folder::create([...self::PLACE, 'name' => 'Folder '.uniqid(), 'owner_id' => $owner, ...$fields]);
+        return Folder::create([...self::PLACE, 'name' => 'Folder '.uniqid(), 'course_code' => 'CSE-2101', 'owner_id' => $owner, ...$fields]);
     }
 
     private function note(array $fields = []): array
     {
-        return [...self::PLACE, 'title' => 'Note', 'subject' => 'DSA', 'type' => 'Notes', 'driveId' => 'drive-1', ...$fields];
+        return [...self::NEW_FOLDER, 'title' => 'Note', 'subject' => 'DSA', 'type' => 'Notes', 'driveId' => 'drive-1', ...$fields];
     }
 
-    public function test_reads_are_public_and_hide_the_owner(): void
+    public function test_guests_see_courses_but_no_folders_or_notes(): void
     {
         $folder = $this->folder();
+        $this->send('POST', 'files', $this->note(['folderId' => $folder->id]))->assertCreated()->assertJsonMissingPath('data.ownerId');
+        Course::create(['code' => 'CSE-2101', 'title' => 'DSA', 'department' => 'CSE', 'semester_label' => 'S3']);
 
-        $this->send('GET', 'folders?parentId=null', as: null)
-            ->assertOk()
-            ->assertJsonPath('data.0.id', $folder->id)
-            ->assertJsonPath('data.0.canManage', false)
-            ->assertJsonMissingPath('data.0.ownerId');
+        $this->send('GET', 'courses', as: null)->assertOk()->assertJsonCount(1, 'data');
+        foreach (['folders', 'folders?search=folder', 'folders?courseCode=CSE-2101', "folders?parentId={$folder->id}"] as $path) {
+            $this->send('GET', $path, as: null)->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('locked', 'sign-in')->assertJsonPath('breadcrumbs', []);
+        }
+        foreach (['files', 'files?search=note', "files?folderId={$folder->id}"] as $path) {
+            $this->send('GET', $path, as: null)->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('pagination.total', 0);
+        }
     }
 
     public function test_writes_need_a_signed_in_user(): void
@@ -63,38 +69,39 @@ class NotesApiTest extends TestCase
     {
         $this->app['env'] = 'production';
 
-        $this->send('POST', 'folders', [...self::PLACE, 'name' => 'X'])->assertStatus(401);
+        $this->send('POST', 'folders', [...self::NEW_FOLDER, 'name' => 'X'])->assertStatus(401);
     }
 
-    public function test_firebase_tokens_are_checked_with_google_and_cached(): void
+    public function test_tokens_are_checked_with_supabase_and_cached(): void
     {
-        config(['fec.firebase_api_key' => 'key']);
-        Http::fake(['identitytoolkit.googleapis.com/*' => Http::sequence()
-            ->push(['users' => [['localId' => 'uid-1', 'email' => 'a@b.c', 'displayName' => 'Ann']]])
-            ->push(['error' => 'INVALID_ID_TOKEN'], 400)]);
+        config(['fec.supabase_url' => 'https://project.supabase.co', 'fec.supabase_key' => 'key']);
+        Http::fake(['project.supabase.co/auth/v1/user' => Http::sequence()
+            ->push(['id' => 'uid-1', 'email' => 'a@b.c', 'user_metadata' => ['full_name' => 'Ann'], 'email_confirmed_at' => '2026-01-01T00:00:00Z'])
+            ->push(['error_code' => 'bad_jwt'], 403)]);
 
-        $as = fn (string $token, string $name) => $this->postJson('/api/folders', [...self::PLACE, 'name' => $name], ['Authorization' => "Bearer {$token}"]);
+        $as = fn (string $token, string $name) => $this->postJson('/api/folders', [...self::NEW_FOLDER, 'name' => $name], ['Authorization' => "Bearer {$token}"]);
         $as('good', 'One')->assertCreated();
         $as('good', 'Two')->assertCreated();
         $as('bad', 'Three')->assertStatus(401);
         $as('bad', 'Four')->assertStatus(401);
 
         Http::assertSentCount(2);
+        Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer good') && $request->hasHeader('apikey', 'key'));
         $this->assertSame('uid-1', Folder::firstWhere('name', 'One')->owner_id);
     }
 
-    public function test_only_the_owner_or_an_admin_manages_a_folder(): void
+    public function test_an_admin_email_counts_only_once_it_is_verified(): void
     {
-        $mine = $this->folder();
-        $shared = $this->folder(owner: null);
+        config(['fec.supabase_url' => 'https://project.supabase.co', 'fec.supabase_key' => 'key']);
+        $user = ['id' => 'uid-1', 'email' => 'A@b.c', 'user_metadata' => ['email_verified' => true]];
+        Http::fake(['project.supabase.co/auth/v1/user' => Http::sequence()
+            ->push([...$user, 'email_confirmed_at' => null])
+            ->push($user)
+            ->push([...$user, 'email_confirmed_at' => '2026-01-01T00:00:00Z'])]);
 
-        $this->send('PATCH', 'folders', ['id' => $mine->id, 'name' => 'Taken'], 'bob')->assertForbidden();
-        $this->send('DELETE', 'folders', ['id' => $mine->id], 'bob')->assertForbidden();
-        $this->send('POST', 'folders', [...self::PLACE, 'name' => 'In', 'parentId' => $mine->id], 'bob')->assertForbidden();
-        $this->send('PATCH', 'folders', ['id' => $shared->id, 'name' => 'Taken'])->assertForbidden();
-        $this->send('POST', 'folders', [...self::PLACE, 'name' => 'In', 'parentId' => $shared->id])->assertCreated();
-        $this->send('PATCH', 'folders', ['id' => $mine->id, 'name' => 'Renamed'])->assertOk()->assertJsonPath('data.name', 'Renamed');
-        $this->send('PATCH', 'folders', ['id' => $shared->id, 'name' => 'By admin'], 'admin')->assertOk();
+        foreach (['impostor' => 403, 'unknown' => 403, 'real' => 201] as $token => $status) {
+            $this->postJson('/api/folders', [...self::NEW_FOLDER, 'name' => 'X'], ['Authorization' => "Bearer {$token}"])->assertStatus($status);
+        }
     }
 
     public function test_folders_reject_cycles_and_same_names(): void
@@ -105,9 +112,66 @@ class NotesApiTest extends TestCase
 
         $this->send('PATCH', 'folders', ['id' => $top->id, 'parentId' => $leaf->id])->assertStatus(409);
         $this->send('PATCH', 'folders', ['id' => $top->id, 'parentId' => $top->id])->assertStatus(409);
-        $this->send('POST', 'folders', [...self::PLACE, 'name' => 'tOP'])->assertStatus(409);
-        $this->send('POST', 'folders', [...self::PLACE, 'name' => 'Top', 'parentId' => $top->id])->assertCreated();
+        $this->send('POST', 'folders', [...self::NEW_FOLDER, 'name' => 'tOP'])->assertStatus(409);
+        $this->send('POST', 'folders', [...self::NEW_FOLDER, 'name' => 'Top', 'parentId' => $top->id])->assertCreated();
         $this->send('PATCH', 'folders', ['id' => $leaf->id, 'parentId' => null])->assertOk()->assertJsonPath('data.parentId', null);
+    }
+
+    public function test_a_folder_can_belong_to_a_course(): void
+    {
+        $names = fn (string $query) => array_column($this->send('GET', "folders?{$query}")->json('data'), 'name');
+        $in = fn (array $course) => $this->send('POST', 'folders', [...self::PLACE, 'name' => 'Week 1', ...$course]);
+
+        $id = $in(['courseCode' => 'CSE-1101'])->assertCreated()->assertJsonPath('data.courseCode', 'CSE-1101')->json('data.id');
+        $in(['courseCode' => 'CSE-1101'])->assertStatus(409);
+        $in(['courseCode' => 'CSE-4XXX', 'courseTitle' => 'Option-I'])->assertCreated();
+        $in(['courseCode' => 'CSE-4XXX', 'courseTitle' => 'Option-II'])->assertCreated();
+
+        $this->assertSame(['Week 1'], $names('courseCode=cse-1101'));
+        $this->assertSame(['Week 1'], $names('courseCode=CSE-4XXX&courseTitle=Option-I'));
+        $this->assertSame([], $names('courseCode=CSE-4XXX'));
+        $this->assertSame([], $names('courseCode=CSE-1102'));
+        $this->assertSame([], $names('parentId=null'));
+        $this->assertCount(3, $names('search=week'));
+
+        // A subfolder follows its parent instead of having a course of its own.
+        $child = $this->send('POST', 'folders', [...self::NEW_FOLDER, 'name' => 'Sub', 'parentId' => $id, 'courseCode' => 'CSE-1102'])
+            ->assertCreated()->assertJsonPath('data.courseCode', null)->json('data.id');
+        $this->send('GET', "folders?parentId={$child}")->assertJsonPath('course', ['code' => 'CSE-1101', 'title' => null]);
+    }
+
+    public function test_new_folders_and_notes_need_a_course(): void
+    {
+        $loose = $this->folder(['course_code' => null]);
+        $inside = $this->folder(['course_code' => null, 'parent_id' => $this->folder()->id]);
+        $folder = fn (array $fields) => $this->send('POST', 'folders', [...self::PLACE, 'name' => 'New', ...$fields]);
+        $note = fn (array $fields) => $this->send('POST', 'files', [...$this->note(), 'courseCode' => null, ...$fields]);
+
+        $folder([])->assertStatus(400)->assertJsonPath('error', 'Choose a course for this folder');
+        $folder(['parentId' => $loose->id, 'courseCode' => 'CSE-2101'])->assertStatus(400);
+        $folder(['parentId' => $inside->id])->assertCreated();
+
+        $note([])->assertStatus(400)->assertJsonPath('error', 'Choose a course for this note');
+        $note(['folderId' => $loose->id, 'courseCode' => 'CSE-2101'])->assertStatus(400);
+        $note(['folderId' => $inside->id])->assertCreated();
+        $this->assertSame(1, DocFile::count());
+
+        $id = $note(['courseCode' => 'CSE-2101'])->assertCreated()->json('data.folderId');
+        $this->assertSame('CSE-2101', Folder::find($id)->course_code);
+    }
+
+    public function test_moving_a_folder_sets_or_clears_its_course(): void
+    {
+        $folder = $this->folder(['name' => 'Lab']);
+        $other = $this->folder();
+        $patch = fn (array $fields, string $as = 'admin') => $this->send('PATCH', 'folders', ['id' => $folder->id, ...$fields], $as);
+
+        $patch(['parentId' => null, 'courseCode' => 'CSE-1101'], 'bob')->assertForbidden();
+        $patch(['parentId' => null, 'courseCode' => 'CSE-1101'])->assertOk()->assertJsonPath('data.courseCode', 'CSE-1101');
+        $patch(['name' => 'Lab 1'])->assertOk()->assertJsonPath('data.courseCode', 'CSE-1101');
+        $patch(['parentId' => $other->id])->assertOk()->assertJsonPath('data.courseCode', null);
+        $patch(['parentId' => null, 'courseCode' => 'CSE-1101'])->assertOk();
+        $patch(['parentId' => null])->assertOk()->assertJsonPath('data.courseCode', null);
     }
 
     public function test_deleting_a_folder_removes_everything_inside_it_only(): void
@@ -129,7 +193,7 @@ class NotesApiTest extends TestCase
         $response = $this->send('POST', 'files', $this->note(['uploadedBy' => 'Prof. Fake']))
             ->assertCreated()
             ->assertJsonPath('data.driveId', 'drive-1')
-            ->assertJsonPath('data.uploadedBy', 'alice')
+            ->assertJsonPath('data.uploadedBy', 'admin')
             ->assertJsonPath('data.size', '1.0 MB');
 
         $folder = Folder::find($response->json('data.folderId'));
@@ -155,10 +219,11 @@ class NotesApiTest extends TestCase
         $course = ['code' => 'CSE-1', 'title' => 'Intro', 'department' => 'CSE', 'creditHours' => 1.5, 'semesterLabel' => 'S1'];
 
         $this->send('POST', 'courses', $course)->assertCreated()->assertJsonPath('data.creditHours', 1.5);
-        $this->send('POST', 'courses', $course, 'bob')->assertOk();
-        $this->send('POST', 'courses', [...$course, 'creditHours' => 4], 'bob')->assertForbidden();
+        $this->send('POST', 'courses', $course)->assertOk();
+        $this->send('POST', 'courses', [...$course, 'code' => 'CSE-9'], 'bob')->assertForbidden();
+        $this->send('POST', 'semesters', ['label' => 'S1', 'year' => '1st Year', 'semNumber' => 1], 'bob')->assertForbidden();
         $id = Course::sole()->id;
-        $this->send('PATCH', 'courses', ['id' => $id, 'code' => 'CSE-2'])->assertForbidden();
+        $this->send('PATCH', 'courses', ['id' => $id, 'code' => 'CSE-2'], 'bob')->assertForbidden();
         $this->send('PATCH', 'courses', ['id' => $id, 'code' => 'CSE-2'], 'admin')->assertOk()->assertJsonPath('data.id', $id);
         $this->send('DELETE', 'courses', ['id' => $id], 'admin')->assertOk();
         $this->send('DELETE', 'courses', ['id' => $id], 'admin')->assertNotFound();

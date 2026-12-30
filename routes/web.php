@@ -8,6 +8,7 @@ Route::controller(PageController::class)->group(function () {
     Route::get('/notes', 'dashboard');
     Route::get('/notes/calendar', 'calendar');
     Route::get('/notes/settings', 'settings');
+    Route::get('/notes/users', 'users');
     Route::get('/notes/courses', 'courses');
     Route::get('/notes/courses/{code}', 'course')->where('code', '.+');
     Route::get('/notes/files', 'files');

@@ -27,29 +27,33 @@ class SecurityHeaders
     }
 
     /**
-     * Firebase sign-in talks to Google from the browser and Drive previews are
+     * Sign-in talks to Supabase from the browser and Drive previews are
      * embedded in frames. Everything else is same-origin.
      */
     private function policy(): string
     {
         $script = $style = $font = $connect = '';
 
+        if ($supabase = config('fec.supabase_url')) {
+            $connect = " {$supabase}";
+        }
+
         // `npm run dev` serves assets from its own port and injects inline scripts.
         if (app()->isLocal() && Vite::isRunningHot()) {
             $vite = trim((string) file_get_contents(Vite::hotFile()));
             $script = " 'unsafe-inline' 'unsafe-eval' {$vite}";
             $style = $font = " {$vite}";
-            $connect = " {$vite} ".preg_replace('/^http/', 'ws', $vite);
+            $connect .= " {$vite} ".preg_replace('/^http/', 'ws', $vite);
         }
 
         return implode('; ', array_filter([
             "default-src 'self'",
-            "script-src 'self'{$script} https://apis.google.com https://www.gstatic.com",
+            "script-src 'self'{$script}",
             "style-src 'self' 'unsafe-inline'{$style}",
             "img-src 'self' data: blob: https://drive.google.com https://lh3.googleusercontent.com{$style}",
             "font-src 'self' data:{$font}",
-            "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://firebaseinstallations.googleapis.com{$connect}",
-            "frame-src 'self' https://drive.google.com https://accounts.google.com https://*.firebaseapp.com",
+            "connect-src 'self'{$connect}",
+            "frame-src 'self' https://drive.google.com",
             "frame-ancestors 'none'",
             "base-uri 'self'",
             "form-action 'self'",
