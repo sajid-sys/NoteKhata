@@ -9,10 +9,10 @@
  */
 return [
     'accounts' => [
-        ['uid' => 'demo-admin', 'name' => 'Demo Admin', 'email' => 'admin@fec.test', 'password' => 'demo-admin-13', 'admin' => true],
+        ['uid' => 'demo-admin', 'name' => 'Demo Admin', 'email' => 'demo.admin@gmail.com', 'password' => 'demo-admin-13', 'admin' => true],
 
         // Two students, to see that one cannot change what the other made.
-        ['uid' => 'demo-student-1', 'name' => 'Demo Student One', 'email' => 'student1@fec.test', 'password' => 'demo-student-13', 'admin' => false],
-        ['uid' => 'demo-student-2', 'name' => 'Demo Student Two', 'email' => 'student2@fec.test', 'password' => 'demo-student-13', 'admin' => false],
+        ['uid' => 'demo-student-1', 'name' => 'Demo Student One', 'email' => 'demo.student1@gmail.com', 'password' => 'demo-student-13', 'admin' => false],
+        ['uid' => 'demo-student-2', 'name' => 'Demo Student Two', 'email' => 'demo.student2@gmail.com', 'password' => 'demo-student-13', 'admin' => false],
     ],
 ];

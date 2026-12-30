@@ -52,7 +52,7 @@ class DemoAccountsTest extends TestCase
 
     public function test_wrong_passwords_are_rejected(): void
     {
-        $this->postJson('/api/demo-sign-in', ['email' => 'admin@fec.test', 'password' => 'wrong'])->assertStatus(401);
+        $this->postJson('/api/demo-sign-in', ['email' => 'demo.admin@gmail.com', 'password' => 'wrong'])->assertStatus(401);
         $this->postJson('/api/demo-sign-in', ['email' => ['x'], 'password' => null])->assertStatus(401);
     }
 
