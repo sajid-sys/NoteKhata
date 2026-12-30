@@ -24,16 +24,11 @@ class SemesterController extends ApiController
     /** Creates a semester, or updates the one with the same label. */
     public function store(Request $request): JsonResponse
     {
-        $actor = $this->writer($request, 'catalog', 120);
+        $this->admin($request, 'catalog', 120, 'Only an administrator can add semesters');
         $fields = Input::semesterFields(Input::json($request));
 
-        [$semester, $created] = $this->exclusively(function () use ($fields, $actor) {
+        [$semester, $created] = $this->exclusively(function () use ($fields) {
             $semester = Semester::firstWhere('label', $fields['label']);
-            if ($semester && ! $actor->isAdmin()
-                && ($semester->year !== $fields['year'] || $semester->sem_number !== $fields['semNumber'])) {
-                throw ApiException::forbidden('This semester already exists. Ask an administrator to change it.');
-            }
-
             $created = ! $semester;
             $semester ??= new Semester;
             $semester->fillFields($fields);

@@ -1,8 +1,10 @@
 <?php
 
 return [
-    // The same web key the browser uses; it is public by design.
-    'firebase_api_key' => env('VITE_FIREBASE_API_KEY'),
+    // The same values the browser uses; both are public by design. The URL also
+    // works when copied with the /rest/v1/ ending.
+    'supabase_url' => preg_replace('~/(rest/v1/?)?$~', '', (string) env('VITE_SUPABASE_URL', '')),
+    'supabase_key' => env('VITE_SUPABASE_PUBLISHABLE_KEY'),
 
     // Comma-separated. Admins manage shared folders and the syllabus.
     'admin_emails' => env('ADMIN_EMAILS', ''),

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Support\Actor;
+use Illuminate\Database\Eloquent\Builder;
 
 class Folder extends Record
 {
@@ -20,9 +21,11 @@ class Folder extends Record
             'year' => $this->year,
             'color' => $this->color,
             'parentId' => $this->parent_id,
+            'courseCode' => $this->course_code,
+            'courseTitle' => $this->course_title,
             'filesCount' => $this->files_count,
-            'canManage' => Actor::canManage($this->owner_id, $actor),
-            'canContribute' => Actor::canContribute($this->owner_id, $actor),
+            'canManage' => (bool) $actor?->canManageFolder($this->id),
+            'canContribute' => (bool) $actor?->canUploadTo($this->id),
             ...$this->apiTimestamps(),
         ];
     }
@@ -39,6 +42,26 @@ class Folder extends Record
         return array_values(array_reverse($crumbs));
     }
 
+    /** @return array{code: string, title: ?string}|null the course a folder's branch belongs to */
+    public static function courseOf(?string $id): ?array
+    {
+        $top = self::breadcrumbs($id)[0] ?? null;
+        $folder = $top ? self::find($top['id']) : null;
+
+        return $folder?->course_code ? ['code' => $folder->course_code, 'title' => $folder->course_title] : null;
+    }
+
+    /** Top-level folders of a course; without a code, those that belong to no course. */
+    public function scopeTopLevel(Builder $query, ?string $courseCode = null, ?string $courseTitle = null): void
+    {
+        $query->whereNull('parent_id');
+        if ($courseCode === null) {
+            $query->whereNull('course_code');
+        } else {
+            $query->whereRaw('LOWER(course_code) = ?', [mb_strtolower($courseCode)])->where('course_title', $courseTitle);
+        }
+    }
+
     /** @return list<string> this folder's id and those of everything below it */
     public function branchIds(): array
     {
@@ -52,9 +75,14 @@ class Folder extends Record
     }
 
     /** Another folder with this name (ignoring case) in the same place. */
-    public static function twin(string $name, string $department, string $year, ?string $parentId, ?string $exceptId = null): ?self
+    public static function twin(string $name, string $department, string $year, ?string $parentId, ?string $exceptId = null, ?string $courseCode = null, ?string $courseTitle = null): ?self
     {
-        return self::where(['department' => $department, 'year' => $year, 'parent_id' => $parentId])
+        return self::where(['department' => $department, 'year' => $year])
+            ->when(
+                $parentId === null,
+                fn (Builder $query) => $query->topLevel($courseCode, $courseTitle),
+                fn (Builder $query) => $query->where('parent_id', $parentId),
+            )
             ->latest('updated_at')
             ->get()
             ->first(fn (self $folder) => $folder->id !== $exceptId && mb_strtolower($folder->name) === mb_strtolower($name));

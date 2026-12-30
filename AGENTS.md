@@ -9,8 +9,9 @@ README.md has the setup, settings and folder guide.
 - Before finishing, run `php artisan test` and `npm run typecheck`.
 - Documents stay in Google Drive. The database holds only their details and
   Drive ids; do not add file uploads to it.
-- `app/Support/Actor.php` decides who may add, edit and delete. Reads are
-  public. Loads of folders and files in the screens must go through
+- `app/Support/Actor.php` decides who may add, edit and delete, by role
+  (student, cr, teacher, admin; saved in `members`),
+  and which semesters' folders and notes a student may read. Loads of folders and files in the screens must go through
   `fetchWithAuth`, or the `canManage` flags come back false for everyone.
 - PATCH and DELETE take the record id in the JSON body, not the URL.
 - `next/link`, `next/image` and `next/navigation` are small stand-ins in

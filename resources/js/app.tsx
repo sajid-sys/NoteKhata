@@ -1,10 +1,12 @@
 import "../css/fonts.css";
 import "../css/app.css";
 import { lazy, Suspense, useEffect } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { Loader2 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { titleFor } from "./titles";
+
+if (localStorage.getItem("theme") === "dark") document.documentElement.classList.add("dark");
 
 const loadHome = () => import("./pages/HomePage");
 const loadNotes = () => import("./pages/NotesShell");
@@ -41,7 +43,8 @@ function App() {
   );
 }
 
-const root = document.getElementById("app")!;
+// Live reload can run this file twice on one page, so the root is kept on the element.
+const container = document.getElementById("app") as HTMLElement & { reactRoot?: Root };
 // The home page arrives prerendered: keep it on screen until its code is ready.
 const ready = isNotes(window.location.pathname) ? Promise.resolve() : loadHome();
-void ready.then(() => createRoot(root).render(<App />));
+void ready.then(() => (container.reactRoot ??= createRoot(container)).render(<App />));

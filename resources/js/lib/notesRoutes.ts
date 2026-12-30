@@ -8,6 +8,8 @@
  *   /notes                          → dashboard
  *   /notes/calendar                 → calendar
  *   /notes/settings                 → settings
+ *   /notes/profile                  → the signed-in person's own details
+ *   /notes/users                    → people and their roles (administrators)
  *   /notes/courses                  → course list (for ?sem=N)
  *   /notes/courses/:code            → files filtered by a course
  *   /notes/files                    → file browser (root directory)
@@ -24,7 +26,7 @@
 
 export const NOTES_BASE = "/notes";
 
-export type NotesView = "dashboard" | "calendar" | "courses" | "files" | "settings";
+export type NotesView = "dashboard" | "calendar" | "courses" | "files" | "settings" | "profile" | "users";
 
 export interface NotesRoute {
   /** Which view the content panel renders. */
@@ -36,7 +38,7 @@ export interface NotesRoute {
 }
 
 export type NotesTarget =
-  | { view: "dashboard" | "calendar" | "courses" | "settings" }
+  | { view: "dashboard" | "calendar" | "courses" | "settings" | "profile" | "users" }
   | { view: "files"; folderId?: string | null }
   | { view: "course"; courseCode: string; courseTitle?: string | null };
 
@@ -47,15 +49,17 @@ export interface NotesQuery {
 
 // ─── Semesters ────────────────────────────────────────────────────
 
+// `label` is the stored name that links courses to semesters in the database,
+// so it must not change. Show `title`: the semester counted within its year.
 export const SEMESTERS = [
-  { number: 1, label: "1st Year 1st Semester", year: "1st Year" },
-  { number: 2, label: "1st Year 2nd Semester", year: "1st Year" },
-  { number: 3, label: "2nd Year 3rd Semester", year: "2nd Year" },
-  { number: 4, label: "2nd Year 4th Semester", year: "2nd Year" },
-  { number: 5, label: "3rd Year 5th Semester", year: "3rd Year" },
-  { number: 6, label: "3rd Year 6th Semester", year: "3rd Year" },
-  { number: 7, label: "4th Year 7th Semester", year: "4th Year" },
-  { number: 8, label: "4th Year 8th Semester", year: "4th Year" },
+  { number: 1, label: "1st Year 1st Semester", title: "1st Year 1st Semester", year: "1st Year" },
+  { number: 2, label: "1st Year 2nd Semester", title: "1st Year 2nd Semester", year: "1st Year" },
+  { number: 3, label: "2nd Year 3rd Semester", title: "2nd Year 1st Semester", year: "2nd Year" },
+  { number: 4, label: "2nd Year 4th Semester", title: "2nd Year 2nd Semester", year: "2nd Year" },
+  { number: 5, label: "3rd Year 5th Semester", title: "3rd Year 1st Semester", year: "3rd Year" },
+  { number: 6, label: "3rd Year 6th Semester", title: "3rd Year 2nd Semester", year: "3rd Year" },
+  { number: 7, label: "4th Year 7th Semester", title: "4th Year 1st Semester", year: "4th Year" },
+  { number: 8, label: "4th Year 8th Semester", title: "4th Year 2nd Semester", year: "4th Year" },
 ] as const;
 
 export type SemesterLabel = (typeof SEMESTERS)[number]["label"];
@@ -64,6 +68,11 @@ export function semesterLabelFromParam(value: string | null | undefined): Semest
   if (!value) return null;
   const n = Number(value);
   return SEMESTERS.find((s) => s.number === n)?.label ?? null;
+}
+
+/** The name to show for a semester, given its number or stored label. */
+export function semesterTitle(semester: number | string | null | undefined): string | null {
+  return SEMESTERS.find((s) => s.number === semester || s.label === semester)?.title ?? null;
 }
 
 export function semesterNumberFromLabel(label: string | null | undefined): number | null {
@@ -130,6 +139,8 @@ export function parseNotesPath(pathname: string | null | undefined): NotesRoute 
       return dashboard;
     case "calendar":
     case "settings":
+    case "profile":
+    case "users":
       return { view: section, section, folderId: null, courseCode: null };
     case "courses":
       return param

@@ -8,7 +8,7 @@ use App\Support\Input;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
-/** Stands in for Firebase sign-in on a local setup. See config/demo.php. */
+/** Stands in for Supabase sign-in on a local setup. See config/demo.php. */
 class DemoSignInController extends ApiController
 {
     public function __invoke(Request $request): JsonResponse

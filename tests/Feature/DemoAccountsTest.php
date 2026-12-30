@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\Course;
 use App\Models\Folder;
+use App\Models\Semester;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -15,7 +17,7 @@ class DemoAccountsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['fec.dev_auth' => true, 'fec.firebase_api_key' => null, 'fec.admin_emails' => '', 'fec.admin_uids' => '']);
+        config(['fec.dev_auth' => true, 'fec.supabase_url' => 'https://project.supabase.co', 'fec.supabase_key' => null, 'fec.admin_emails' => '', 'fec.admin_uids' => '']);
     }
 
     /** Signs in with the password, as the form does, and returns the request headers. */
@@ -30,24 +32,27 @@ class DemoAccountsTest extends TestCase
 
     public function test_each_role_gets_its_own_permissions(): void
     {
-        [$admin, $one, $two] = [$this->signIn('demo-admin'), $this->signIn('demo-student-1'), $this->signIn('demo-student-2')];
-        $shared = Folder::create([...self::PLACE, 'name' => 'Shared', 'owner_id' => null]);
+        $new = [...self::PLACE, 'courseCode' => 'CSE-1101', 'name' => 'Mine'];
+        Semester::create(['label' => 'S1', 'year' => '1st Year', 'sem_number' => 1]);
+        Course::create(['code' => 'CSE-1101', 'title' => 'Intro', 'department' => 'CSE', 'semester_label' => 'S1']);
 
-        // Guest: reads only.
+        // Guest: cannot add anything.
         $this->getJson('/api/folders')->assertOk();
-        $this->postJson('/api/folders', [...self::PLACE, 'name' => 'Guest'])->assertStatus(401);
-
-        // Student: adds, and manages only their own.
-        $mine = $this->postJson('/api/folders', [...self::PLACE, 'name' => 'Mine'], $one)->assertCreated()->json('data.id');
-        $this->patchJson('/api/folders', ['id' => $mine, 'name' => 'Renamed'], $one)->assertOk();
-        $this->patchJson('/api/folders', ['id' => $mine, 'name' => 'Taken'], $two)->assertForbidden();
-        $this->patchJson('/api/folders', ['id' => $shared->id, 'name' => 'Taken'], $one)->assertForbidden();
-        $this->deleteJson('/api/semesters', ['id' => 'x'], $one)->assertForbidden();
+        $this->postJson('/api/folders', $new)->assertStatus(401);
 
         // Admin: manages everything.
-        $this->patchJson('/api/folders', ['id' => $shared->id, 'name' => 'By admin'], $admin)->assertOk();
-        $this->deleteJson('/api/folders', ['id' => $mine], $admin)->assertOk();
+        $admin = $this->signIn('demo-admin');
+        $folder = $this->postJson('/api/folders', $new, $admin)->assertCreated()->json('data.id');
         $this->deleteJson('/api/semesters', ['id' => 'x'], $admin)->assertNotFound();
+
+        // CR and teacher: add notes. Student: only reads.
+        $note = [...self::PLACE, 'title' => 'N', 'subject' => 'Mine', 'type' => 'Notes', 'driveId' => 'd', 'folderId' => $folder];
+        foreach (['demo-cr' => 201, 'demo-teacher' => 201, 'demo-student-1' => 403] as $uid => $status) {
+            $headers = $this->signIn($uid);
+            $this->postJson('/api/files', $note, $headers)->assertStatus($status);
+            $this->postJson('/api/folders', [...$new, 'name' => 'Other'], $headers)->assertForbidden();
+        }
+        $this->postJson('/api/me', ['x' => 1], $this->signIn('demo-admin'))->assertJsonPath('data.isTopAdmin', true);
     }
 
     public function test_wrong_passwords_are_rejected(): void
@@ -56,7 +61,7 @@ class DemoAccountsTest extends TestCase
         $this->postJson('/api/demo-sign-in', ['email' => ['x'], 'password' => null])->assertStatus(401);
     }
 
-    public function test_demo_accounts_are_off_unless_local_and_without_firebase(): void
+    public function test_demo_accounts_are_off_unless_local_and_without_supabase(): void
     {
         $account = config('demo.accounts.0');
         $admin = $this->signIn('demo-admin');
@@ -69,10 +74,10 @@ class DemoAccountsTest extends TestCase
             $this->patchJson('/api/folders', ['id' => $shared->id, 'name' => 'Taken'], $admin)->assertStatus($status);
         };
 
-        config(['fec.firebase_api_key' => 'key']);
+        config(['fec.supabase_key' => 'key']);
         $assertOff(403); // still a dev token, but no longer an admin
 
-        config(['fec.firebase_api_key' => null, 'fec.dev_auth' => false]);
+        config(['fec.supabase_key' => null, 'fec.dev_auth' => false]);
         $assertOff(401);
 
         config(['fec.dev_auth' => true]);

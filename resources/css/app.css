@@ -32,6 +32,10 @@
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-deep: var(--deep);
+  --color-deep-foreground: var(--deep-foreground);
+  --color-deep-muted: var(--deep-muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -63,17 +67,25 @@
   --secondary: #e0ece9;
   --secondary-foreground: #062a27;
   --muted: #f0f5f3;
-  --muted-foreground: #5c7470;
+  --muted-foreground: #4f6662;
   --accent: #c9a054;
   --accent-foreground: #062a27;
+  /* Brass dark enough to read as text on light surfaces. */
+  --accent-strong: #7a5a17;
+  /* Brand green surfaces: the same in light and dark. */
+  --deep: #062a27;
+  --deep-foreground: #f1f7f5;
+  --deep-muted: #a9c4bf;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --destructive: #b91c1c;
   --border: #e2ecea;
-  --input: #e2ecea;
+  --input: #c5d5d2;
   --ring: #0a4f48;
   --radius: 0.75rem;
 }
 
 .dark {
+  color-scheme: dark;
   --background: #051412;
   --foreground: #edf4f2;
   --card: #081e1b;
@@ -88,9 +100,11 @@
   --muted-foreground: #8da6a2;
   --accent: #e0b767;
   --accent-foreground: #051412;
-  --destructive: #ef4444;
+  --accent-strong: #e0b767;
+  --deep: #081e1b;
+  --destructive: #f87171;
   --border: #143530;
-  --input: #143530;
+  --input: #2b554e;
   --ring: #0e8477;
 }
 
@@ -99,15 +113,38 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground select-none;
-  }
-  input,
-  textarea,
-  select,
-  [contenteditable="true"] {
-    @apply select-text;
+    @apply bg-background text-foreground;
   }
   html {
     @apply font-sans;
+    accent-color: var(--accent);
+    font-synthesis: none;
+  }
+  ::selection {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+}
+
+@layer components {
+  .field-label {
+    @apply text-sm font-medium text-foreground;
+  }
+  .field-select {
+    @apply h-10 w-full min-w-0 cursor-pointer rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }

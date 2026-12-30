@@ -23,23 +23,15 @@ class CourseController extends ApiController
     /** Creates a course, or updates the one with the same code, title and semester. */
     public function store(Request $request): JsonResponse
     {
-        $actor = $this->writer($request, 'catalog', 120);
+        $this->admin($request, 'catalog', 120, 'Only an administrator can add courses');
         $fields = Input::courseFields(Input::json($request));
 
-        [$course, $created] = $this->exclusively(function () use ($fields, $actor) {
+        [$course, $created] = $this->exclusively(function () use ($fields) {
             $course = Course::where([
                 'code' => $fields['code'],
                 'title' => $fields['title'],
                 'semester_label' => $fields['semesterLabel'],
             ])->first();
-
-            if ($course && ! $actor->isAdmin() && (
-                $course->department !== $fields['department']
-                || $course->credit_hours != $fields['creditHours']
-                || $course->instructor !== $fields['instructor']
-            )) {
-                throw ApiException::forbidden('This course already exists. Ask an administrator to change it.');
-            }
 
             $created = ! $course;
             $course ??= new Course;

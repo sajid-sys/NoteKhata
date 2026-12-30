@@ -20,13 +20,18 @@ interface NavigateOptions {
   scroll?: boolean;
 }
 
+/** How many pages of this site come before this one; kept by the browser, so it survives a refresh. */
+const depth = (): number => window.history.state?.depth ?? 0;
+
 function go(method: "pushState" | "replaceState", href: string, { scroll = true }: NavigateOptions = {}) {
   const url = new URL(href, window.location.href);
   if (url.origin !== window.location.origin) {
     window.location.assign(url);
     return;
   }
-  window.history[method](null, "", url);
+  // Opening the page already on screen must not add a step to go back through.
+  const isNew = method === "pushState" && url.href !== window.location.href;
+  window.history[isNew ? "pushState" : "replaceState"]({ depth: depth() + (isNew ? 1 : 0) }, "", url);
   notify();
   if (scroll) window.scrollTo(0, 0);
 }
@@ -42,6 +47,9 @@ export const useRouter = () => router;
 
 export const usePathname = () =>
   useSyncExternalStore(subscribe, () => window.location.pathname, () => "/");
+
+/** Whether going back stays on this site. */
+export const useCanGoBack = () => useSyncExternalStore(subscribe, () => depth() > 0, () => false);
 
 export function useSearchParams() {
   const search = useSyncExternalStore(subscribe, () => window.location.search, () => "");
