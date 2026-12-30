@@ -1,5 +1,19 @@
-<!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
+# FEC CSE 13
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
-<!-- END:nextjs-agent-rules -->
+Faridpur Engineering College site and Notes portal. Laravel 13 (PHP) serves the
+pages and `/api`; React 19 screens in `resources/js` are bundled by Vite.
+README.md has the setup, settings and folder guide.
+
+- After changing anything in `resources/` or a `VITE_*` value, run
+  `npm run build`, or keep `npm run dev` running next to `php artisan serve`.
+- Before finishing, run `php artisan test` and `npm run typecheck`.
+- Documents stay in Google Drive. The database holds only their details and
+  Drive ids; do not add file uploads to it.
+- `app/Support/Actor.php` decides who may add, edit and delete. Reads are
+  public. Loads of folders and files in the screens must go through
+  `fetchWithAuth`, or the `canManage` flags come back false for everyone.
+- PATCH and DELETE take the record id in the JSON body, not the URL.
+- `next/link`, `next/image` and `next/navigation` are small stand-ins in
+  `resources/js/next`. This is not a Next.js app.
+- Never commit `.env` or `database/database.sqlite`. The GitHub repository is
+  public.

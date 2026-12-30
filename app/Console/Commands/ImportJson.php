@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\DB;
 class ImportJson extends Command
 {
     protected $signature = 'fec:import
-        {path=../.data : Directory with the Next.js app\'s JSON files}
+        {path : Directory with the Next.js app\'s JSON files}
         {--force : Import even if the database already has records, overwriting those with the same id}';
 
     protected $description = 'Copy folders, notes, courses and semesters from the Next.js app, keeping their ids';
