@@ -1,7 +1,13 @@
 import { randomUUID } from "crypto";
 import path from "path";
-import { readJsonArray, writeJsonArray } from "@/lib/localData";
-import { adjustLocalFolderFilesCount } from "@/lib/localFolders";
+import { readJsonArray, updateJsonArray } from "@/lib/localData";
+import {
+  adjustLocalFolderFilesCount,
+  findOrCreateLocalFolder,
+  readLocalFolders,
+} from "@/lib/localFolders";
+import { canContributeTo, canManageResource, type Actor } from "@/lib/authz";
+import { ForbiddenError, ValidationError } from "@/lib/errors";
 
 export type LocalFileRecord = {
   id: string;
@@ -21,7 +27,7 @@ export type LocalFileRecord = {
   updatedAt: string;
 };
 
-type FileInput = {
+export type FileInput = {
   title: string;
   subject: string;
   department: string;
@@ -35,7 +41,7 @@ type FileInput = {
   ownerId?: string | null;
 };
 
-type FileUpdate = {
+export type FileUpdate = {
   id: string;
   title?: string;
   subject?: string;
@@ -46,7 +52,7 @@ type FileUpdate = {
   color?: string;
   size?: string;
   folderId?: string | null;
-  ownerId?: string | null;
+  actor: Actor;
 };
 
 const FILE_PATH = path.join(process.cwd(), ".data", "files.json");
@@ -76,24 +82,67 @@ function normalizeFile(value: unknown): LocalFileRecord | null {
   };
 }
 
-export async function readLocalFiles() {
-  try {
-    const { runLocalMigration } = require("./migration");
-    await runLocalMigration();
-  } catch (err) {
-    console.error("Failed to run local migration in readLocalFiles:", err);
-  }
-  const files = await readJsonArray<unknown>(FILE_PATH, []);
-  return files
+function normalizeFiles(raw: unknown[]): LocalFileRecord[] {
+  return raw
     .map(normalizeFile)
     .filter((file): file is LocalFileRecord => file !== null)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export async function createLocalFile(input: FileInput) {
+export async function readLocalFiles(): Promise<LocalFileRecord[]> {
+  const { runLocalMigration } = await import("./migration");
+  try {
+    await runLocalMigration();
+  } catch (err) {
+    console.error("Failed to run local migration in readLocalFiles:", err);
+  }
+  return normalizeFiles(await readJsonArray<unknown>(FILE_PATH, []));
+}
+
+/**
+ * Resolves the destination folder and verifies the actor may add content to it.
+ * Returns the folder id so the note and the folder counter stay in sync.
+ */
+async function resolveTargetFolder(
+  input: { subject: string; department: string; year: string; color: string; folderId?: string | null; ownerId?: string | null },
+  actor: Actor
+): Promise<string> {
+  const folders = await readLocalFolders();
+
+  if (input.folderId) {
+    const folder = folders.find((item) => item.id === input.folderId);
+    if (!folder) throw new ValidationError("Folder not found");
+    if (!canContributeTo(folder.ownerId, actor)) {
+      throw new ForbiddenError("You do not have permission to add notes to this folder");
+    }
+    return folder.id;
+  }
+
+  const folder = await findOrCreateLocalFolder(
+    {
+      name: input.subject,
+      department: input.department,
+      year: input.year,
+      color: input.color,
+      parentId: null,
+      ownerId: input.ownerId ?? actor.uid,
+    },
+    actor
+  );
+  return folder.id;
+}
+
+/**
+ * Creates a note and links it to a real folder. The previous implementation
+ * incremented a matching folder's counter but left the note at the root
+ * (`folderId: null`), so the two could never agree.
+ */
+export async function createLocalFile(input: FileInput, actor: Actor): Promise<LocalFileRecord> {
   const now = new Date().toISOString();
-  const files = await readLocalFiles();
-  const file = {
+
+  const folderId = await resolveTargetFolder(input, actor);
+
+  const file: LocalFileRecord = {
     id: randomUUID(),
     title: input.title,
     subject: input.subject.trim(),
@@ -105,163 +154,106 @@ export async function createLocalFile(input: FileInput) {
     driveId: input.driveId,
     color: input.color,
     size: input.size || "1.0 MB",
-    folderId: input.folderId ?? null,
+    folderId,
     ownerId: input.ownerId ?? null,
     createdAt: now,
     updatedAt: now,
   };
 
-  files.unshift(file);
-  await writeJsonArray(FILE_PATH, files);
-
-  // If a folderId is given, increment filesCount on that specific folder.
-  // Otherwise search/fallback to folder by name.
-  const { readLocalFolders } = require("./localFolders");
-  const folders = await readLocalFolders();
-  let targetFolder = null;
-
-  if (input.folderId) {
-    targetFolder = folders.find((f: any) => f.id === input.folderId);
-  }
-  if (!targetFolder) {
-    targetFolder = folders.find(
-      (f: any) =>
-        f.name.toLowerCase() === input.subject.trim().toLowerCase() &&
-        f.year === input.year &&
-        f.department === input.department
-    );
-  }
-
-  if (targetFolder) {
-    await adjustLocalFolderFilesCount(
-      {
-        name: targetFolder.name,
-        department: targetFolder.department,
-        year: targetFolder.year,
-        color: targetFolder.color,
-        parentId: targetFolder.parentId ?? null,
-        ownerId: targetFolder.ownerId ?? null,
-      },
-      1
-    );
-  } else {
-    // create the folder if it does not exist
-    await adjustLocalFolderFilesCount(
-      {
-        name: input.subject.trim(),
-        department: input.department,
-        year: input.year,
-        color: input.color,
-        parentId: null,
-        ownerId: input.ownerId ?? null,
-      },
-      1
-    );
-  }
-
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => [file, ...normalizeFiles(raw)]);
+  await adjustLocalFolderFilesCount(folderId, 1);
   return file;
 }
 
-export async function updateLocalFile(input: FileUpdate) {
+/**
+ * Updates a note. Only the owner or an admin may edit it; moving it requires
+ * permission on the destination folder. Ownership is never reassigned.
+ */
+export async function updateLocalFile(input: FileUpdate): Promise<LocalFileRecord | null> {
   const now = new Date().toISOString();
-  const files = await readLocalFiles();
-  const index = files.findIndex((f) => f.id === input.id);
-  if (index < 0) {
-    return null;
-  }
 
-  const current = files[index];
-
-  // Adjust folder filesCounts if note was moved to another folder
-  if (input.folderId !== undefined && input.folderId !== current.folderId) {
-    const { readLocalFolders } = require("./localFolders");
+  // Validate the destination before touching the file.
+  if (input.folderId !== undefined && input.folderId !== null) {
     const folders = await readLocalFolders();
-
-    if (current.folderId) {
-      const oldFolder = folders.find((f: any) => f.id === current.folderId);
-      if (oldFolder) {
-        await adjustLocalFolderFilesCount(
-          {
-            name: oldFolder.name,
-            department: oldFolder.department,
-            year: oldFolder.year,
-            color: oldFolder.color,
-            parentId: oldFolder.parentId ?? null,
-            ownerId: oldFolder.ownerId ?? null,
-          },
-          -1
-        );
-      }
-    }
-
-    if (input.folderId) {
-      const newFolder = folders.find((f: any) => f.id === input.folderId);
-      if (newFolder) {
-        await adjustLocalFolderFilesCount(
-          {
-            name: newFolder.name,
-            department: newFolder.department,
-            year: newFolder.year,
-            color: newFolder.color,
-            parentId: newFolder.parentId ?? null,
-            ownerId: newFolder.ownerId ?? null,
-          },
-          1
-        );
-      }
+    const target = folders.find((folder) => folder.id === input.folderId);
+    if (!target) throw new ValidationError("Folder not found");
+    if (!canContributeTo(target.ownerId, input.actor)) {
+      throw new ForbiddenError("You do not have permission to move a note into that folder");
     }
   }
 
-  const updated = {
-    ...current,
-    title: input.title || current.title,
-    subject: input.subject || current.subject,
-    department: input.department ?? current.department,
-    year: input.year ?? current.year,
-    type: input.type ?? current.type,
-    driveId: input.driveId ?? current.driveId,
-    color: input.color ?? current.color,
-    size: input.size ?? current.size,
-    folderId: input.folderId !== undefined ? input.folderId : (current.folderId ?? null),
-    ownerId: input.ownerId ?? current.ownerId ?? null,
-    updatedAt: now,
-  };
+  let updated: LocalFileRecord | null = null;
+  let previousFolderId: string | null = null;
+  let nextFolderId: string | null = null;
 
-  files[index] = updated;
-  await writeJsonArray(FILE_PATH, files);
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const files = normalizeFiles(raw);
+    const index = files.findIndex((file) => file.id === input.id);
+    if (index < 0) return files;
+
+    const current = files[index]!;
+    if (!canManageResource(current.ownerId, input.actor)) {
+      throw new ForbiddenError("You do not have permission to modify this note");
+    }
+
+    const targetFolderId =
+      input.folderId !== undefined ? input.folderId : (current.folderId ?? null);
+
+    previousFolderId = current.folderId ?? null;
+    nextFolderId = targetFolderId;
+
+    updated = {
+      ...current,
+      title: input.title ?? current.title,
+      subject: input.subject ?? current.subject,
+      department: input.department ?? current.department,
+      year: input.year ?? current.year,
+      type: input.type ?? current.type,
+      driveId: input.driveId ?? current.driveId,
+      color: input.color ?? current.color,
+      size: input.size ?? current.size,
+      folderId: targetFolderId,
+      updatedAt: now,
+    };
+
+    files[index] = updated;
+    return files;
+  });
+
+  if (!updated) return null;
+
+  if (previousFolderId !== nextFolderId) {
+    if (previousFolderId) await adjustLocalFolderFilesCount(previousFolderId, -1);
+    if (nextFolderId) await adjustLocalFolderFilesCount(nextFolderId, 1);
+  }
+
   return updated;
 }
 
-export async function deleteLocalFile(id: string) {
-  const files = await readLocalFiles();
-  const fileIndex = files.findIndex((f) => f.id === id);
-  if (fileIndex < 0) {
-    return false;
-  }
+/**
+ * Deletes a note and decrements its folder counter. Owner or admin only.
+ */
+export async function deleteLocalFile(id: string, actor: Actor): Promise<boolean> {
+  let removed = false;
+  let folderId: string | null = null;
 
-  const file = files[fileIndex];
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const files = normalizeFiles(raw);
+    const index = files.findIndex((file) => file.id === id);
+    if (index < 0) return files;
 
-  // Decrement folder filesCount
-  if (file.folderId) {
-    const { readLocalFolders } = require("./localFolders");
-    const folders = await readLocalFolders();
-    const folder = folders.find((f: any) => f.id === file.folderId);
-    if (folder) {
-      await adjustLocalFolderFilesCount(
-        {
-          name: folder.name,
-          department: folder.department,
-          year: folder.year,
-          color: folder.color,
-          parentId: folder.parentId ?? null,
-          ownerId: folder.ownerId ?? null,
-        },
-        -1
-      );
+    const file = files[index]!;
+    if (!canManageResource(file.ownerId, actor)) {
+      throw new ForbiddenError("You do not have permission to delete this note");
     }
-  }
 
-  files.splice(fileIndex, 1);
-  await writeJsonArray(FILE_PATH, files);
+    removed = true;
+    folderId = file.folderId ?? null;
+    files.splice(index, 1);
+    return files;
+  });
+
+  if (!removed) return false;
+  if (folderId) await adjustLocalFolderFilesCount(folderId, -1);
   return true;
 }

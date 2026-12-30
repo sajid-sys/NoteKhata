@@ -709,7 +709,7 @@ export default function LandingPage() {
             <div className="flex gap-6">
               <a href="#" className="hover:text-accent transition-colors">Privacy Policy</a>
               <a href="#" className="hover:text-accent transition-colors">Terms of Compliance</a>
-              <a href="#" className="hover:text-accent transition-colors">Administrative Login</a>
+              <Link href="/notes" className="hover:text-accent transition-colors">Student &amp; Staff Login</Link>
             </div>
           </div>
         </div>

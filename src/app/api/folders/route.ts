@@ -4,15 +4,32 @@ import { connectToDatabase } from "@/lib/mongodb";
 import Folder from "@/lib/models/Folder";
 import type { IFolder } from "@/lib/models/Folder";
 import DocFile from "@/lib/models/DocFile";
-import { verifyAuth } from "@/lib/auth";
+import { optionalAuth, verifyAuth } from "@/lib/auth";
+import { canContributeTo, canManageResource, type Actor } from "@/lib/authz";
 import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+  AppError,
+} from "@/lib/errors";
+import { errorResponse, fail, rateLimited } from "@/lib/api";
+import {
+  cleanSearch,
+  escapeRegex,
+  isValidResourceId,
+  parsePagination,
+  readJsonObject,
+  requireText,
+  validateFolderFields,
+} from "@/lib/validation";
+import {
+  createLocalFolder,
   deleteLocalFolder,
   isMongoConnectionError,
   readLocalFolders,
   updateLocalFolder,
-  upsertLocalFolder,
-  checkLocalFolderCycle,
-  getDescendantFolderIds,
+  type LocalFolderRecord,
 } from "@/lib/localFolders";
 
 type FolderLike = {
@@ -23,68 +40,84 @@ type FolderLike = {
   year: string;
   color: string;
   parent?: unknown;
+  parentId?: string | null;
   ownerId?: string | null;
   filesCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 };
 
-function normalizeFolder(folder: FolderLike) {
+function ownerOf(folder: { ownerId?: string | null }): string | null {
+  return typeof folder.ownerId === "string" && folder.ownerId ? folder.ownerId : null;
+}
+
+function normalizeFolder(folder: FolderLike, actor: Actor | null) {
+  const ownerId = ownerOf(folder);
   return {
     id: String(folder.id ?? folder._id),
     name: folder.name,
     department: folder.department,
     year: folder.year,
     color: folder.color,
-    parentId: folder.parent ? String(folder.parent) : null,
-    ownerId: folder.ownerId ? String(folder.ownerId) : null,
+    parentId: folder.parent ? String(folder.parent) : (folder.parentId ?? null),
     filesCount: folder.filesCount ?? 0,
+    canManage: canManageResource(ownerId, actor),
+    canContribute: canContributeTo(ownerId, actor),
     createdAt: folder.createdAt,
     updatedAt: folder.updatedAt,
   };
 }
 
-// ─── BREADCRUMBS HELPERS ──────────────────────────────────────────
+function normalizeLocalFolder(folder: LocalFolderRecord, actor: Actor | null) {
+  return normalizeFolder(
+    {
+      ...folder,
+      parentId: folder.parentId ?? null,
+    },
+    actor
+  );
+}
+
+// ─── BREADCRUMBS ──────────────────────────────────────────────────
 async function getMongoBreadcrumbs(folderId: string): Promise<{ id: string; name: string }[]> {
   const crumbs: { id: string; name: string }[] = [];
   let currentId: string | null = folderId;
   const visited = new Set<string>();
 
-  while (currentId && !visited.has(currentId)) {
+  while (currentId && !visited.has(currentId) && visited.size < 100) {
     visited.add(currentId);
     if (!mongoose.Types.ObjectId.isValid(currentId)) break;
-    const folder = await Folder.findById(currentId).lean() as (IFolder & { _id: mongoose.Types.ObjectId }) | null;
+    const folder = (await Folder.findById(currentId).lean()) as
+      | (IFolder & { _id: mongoose.Types.ObjectId })
+      | null;
     if (!folder) break;
-    crumbs.unshift({
-      id: String(folder._id),
-      name: folder.name,
-    });
+    crumbs.unshift({ id: String(folder._id), name: folder.name });
     currentId = folder.parent ? String(folder.parent) : null;
   }
 
   return crumbs;
 }
 
-function getLocalBreadcrumbs(folderId: string, folders: any[]): { id: string; name: string }[] {
+function getLocalBreadcrumbs(
+  folderId: string,
+  folders: LocalFolderRecord[]
+): { id: string; name: string }[] {
   const crumbs: { id: string; name: string }[] = [];
   let currentId: string | null = folderId;
   const visited = new Set<string>();
 
-  while (currentId && !visited.has(currentId)) {
+  while (currentId && !visited.has(currentId) && visited.size < 100) {
     visited.add(currentId);
     const folder = folders.find((f) => f.id === currentId);
     if (!folder) break;
-    crumbs.unshift({
-      id: folder.id,
-      name: folder.name,
-    });
+    crumbs.unshift({ id: folder.id, name: folder.name });
     currentId = folder.parentId ?? null;
   }
 
   return crumbs;
 }
 
-// ─── CYCLE DETECTION HELPERS ──────────────────────────────────────
+// ─── CYCLE / DESTINATION HELPERS ──────────────────────────────────
 async function checkMongoFolderCycle(folderId: string, parentId: string | null): Promise<boolean> {
   if (!parentId) return false;
   if (folderId === parentId) return true;
@@ -92,14 +125,14 @@ async function checkMongoFolderCycle(folderId: string, parentId: string | null):
   let currentId: string | null = parentId;
   const visited = new Set<string>();
 
-  while (currentId) {
+  while (currentId && visited.size < 100) {
     if (visited.has(currentId)) return true;
     visited.add(currentId);
-
     if (currentId === folderId) return true;
-
     if (!mongoose.Types.ObjectId.isValid(currentId)) break;
-    const folder = await Folder.findById(currentId).lean() as (IFolder & { _id: mongoose.Types.ObjectId }) | null;
+    const folder = (await Folder.findById(currentId).lean()) as
+      | (IFolder & { _id: mongoose.Types.ObjectId })
+      | null;
     if (!folder) break;
     currentId = folder.parent ? String(folder.parent) : null;
   }
@@ -107,12 +140,62 @@ async function checkMongoFolderCycle(folderId: string, parentId: string | null):
   return false;
 }
 
-// ─── RECURSIVE DELETE HELPERS ─────────────────────────────────────
+async function resolveMongoParentId(
+  parentId: string | null,
+  actor: Actor
+): Promise<mongoose.Types.ObjectId | null> {
+  if (!parentId) return null;
+  if (!mongoose.Types.ObjectId.isValid(parentId)) {
+    throw new ValidationError("Parent folder not found");
+  }
+  const parent = await Folder.findById(parentId);
+  if (!parent) throw new ValidationError("Parent folder not found");
+  if (!canContributeTo(ownerOf(parent), actor)) {
+    throw new ForbiddenError("You do not have permission to use that parent folder");
+  }
+  return parent._id as mongoose.Types.ObjectId;
+}
+
+function resolveLocalParentId(
+  parentId: string | null,
+  folders: LocalFolderRecord[],
+  actor: Actor
+): string | null {
+  if (!parentId) return null;
+  const parent = folders.find((folder) => folder.id === parentId);
+  if (!parent) throw new ValidationError("Parent folder not found");
+  if (!canContributeTo(parent.ownerId ?? null, actor)) {
+    throw new ForbiddenError("You do not have permission to use that parent folder");
+  }
+  return parent.id;
+}
+
+async function assertMongoDuplicate(input: {
+  name: string;
+  department: string;
+  year: string;
+  parent: mongoose.Types.ObjectId | null;
+  excludeId?: string;
+}): Promise<void> {
+  const query: Record<string, unknown> = {
+    name: input.name,
+    department: input.department,
+    year: input.year,
+    parent: input.parent,
+  };
+  if (input.excludeId) query._id = { $ne: input.excludeId };
+
+  const duplicate = await Folder.findOne(query).lean();
+  if (duplicate) {
+    throw new ConflictError("A folder with this name already exists in this directory");
+  }
+}
+
 async function getMongoDescendantIds(folderId: string): Promise<string[]> {
   const ids: string[] = [folderId];
   let checkList: string[] = [folderId];
 
-  while (checkList.length > 0) {
+  while (checkList.length > 0 && ids.length < 5_000) {
     const nextCheck: string[] = [];
     for (const id of checkList) {
       if (!mongoose.Types.ObjectId.isValid(id)) continue;
@@ -131,21 +214,31 @@ async function getMongoDescendantIds(folderId: string): Promise<string[]> {
   return ids;
 }
 
+function requireFolderId(value: unknown): string {
+  const id = requireText(value, "id", 64);
+  if (!isValidResourceId(id)) throw new NotFoundError("Folder not found");
+  return id;
+}
+
 // ─── GET ──────────────────────────────────────────────────────────
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
-  const parentId = searchParams.get("parentId"); // e.g. "null" or some ObjectId
-  const search = searchParams.get("search");
-  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
-  const limit = Math.min(200, Math.max(1, parseInt(searchParams.get("limit") || "100", 10)));
+  const parentId = searchParams.get("parentId");
+  const search = cleanSearch(searchParams.get("search"));
+  const { page, limit } = parsePagination(searchParams);
+  const actor = await optionalAuth(request);
 
   try {
     await connectToDatabase();
 
-    // Folder ids now come from the URL (/notes/files/:folderId), so they can be
-    // mistyped or stale. A malformed ObjectId can't match anything: answer with
-    // an empty directory instead of letting `new ObjectId()` throw a 500.
-    if (!search && parentId && parentId !== "null" && !mongoose.Types.ObjectId.isValid(parentId)) {
+    // A malformed id can never match a folder: answer with an empty directory
+    // instead of letting `new ObjectId()` throw.
+    if (
+      !search &&
+      parentId &&
+      parentId !== "null" &&
+      !mongoose.Types.ObjectId.isValid(parentId)
+    ) {
       return NextResponse.json({
         success: true,
         data: [],
@@ -154,9 +247,9 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    let query: any = {};
+    const query: Record<string, unknown> = {};
     if (search) {
-      query.name = { $regex: search, $options: "i" };
+      query.name = { $regex: escapeRegex(search), $options: "i" };
     } else if (parentId !== null) {
       query.parent = parentId === "null" || !parentId ? null : new mongoose.Types.ObjectId(parentId);
     }
@@ -168,343 +261,248 @@ export async function GET(request: NextRequest) {
       .limit(limit)
       .lean();
 
-    // Always return breadcrumbs when a valid parentId is provided
-    let breadcrumbs: any[] = [];
-    if (parentId && parentId !== "null" && mongoose.Types.ObjectId.isValid(parentId)) {
-      breadcrumbs = await getMongoBreadcrumbs(parentId);
-    }
+    const breadcrumbs =
+      parentId && parentId !== "null" && mongoose.Types.ObjectId.isValid(parentId)
+        ? await getMongoBreadcrumbs(parentId)
+        : [];
 
     return NextResponse.json({
       success: true,
-      data: folders.map((folder) => normalizeFolder(folder as FolderLike)),
+      data: folders.map((folder) => normalizeFolder(folder as FolderLike, actor)),
       breadcrumbs,
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
   } catch (error: unknown) {
+    if (error instanceof AppError) return errorResponse("GET /api/folders", error);
+
     if (isMongoConnectionError(error)) {
       const folders = await readLocalFolders();
-      
+
       let filtered = folders;
       if (search) {
-        filtered = folders.filter((f) => f.name.toLowerCase().includes(search.toLowerCase()));
+        const needle = search.toLowerCase();
+        filtered = folders.filter((folder) => folder.name.toLowerCase().includes(needle));
       } else if (parentId !== null) {
         const targetParent = parentId === "null" || !parentId ? null : parentId;
-        filtered = folders.filter((f) => f.parentId === targetParent);
+        filtered = folders.filter((folder) => (folder.parentId ?? null) === targetParent);
       }
 
       const total = filtered.length;
       const paginated = filtered.slice((page - 1) * limit, page * limit);
-
-      let breadcrumbs: any[] = [];
-      if (parentId && parentId !== "null") {
-        breadcrumbs = getLocalBreadcrumbs(parentId, folders);
-      }
+      const breadcrumbs =
+        parentId && parentId !== "null" ? getLocalBreadcrumbs(parentId, folders) : [];
 
       return NextResponse.json({
         success: true,
-        data: paginated,
+        data: paginated.map((folder) => normalizeLocalFolder(folder, actor)),
         breadcrumbs,
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
       });
     }
 
-    console.error("[GET /api/folders]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+    return errorResponse("GET /api/folders", error);
   }
 }
 
 // ─── POST ─────────────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
-  // Verify user authorization server-side
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: {
-    name?: string;
-    department?: string;
-    year?: string;
-    color?: string;
-    parentId?: string | null;
-  };
+  const limited = rateLimited(request, `folders:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
+    const body = await readJsonObject(request);
+    const fields = validateFolderFields(body);
+    const name = fields.name!;
+    const department = fields.department!;
+    const year = fields.year!;
+    const color = fields.color!;
+    const parentId = fields.parentId ?? null;
 
-  const { name, department, year, color, parentId } = body;
+    try {
+      await connectToDatabase();
+      const parent = await resolveMongoParentId(parentId, user);
+      await assertMongoDuplicate({ name, department, year, parent });
 
-  if (!name || !department || !year || !color) {
-    return NextResponse.json(
-      { success: false, error: "name, department, year, and color are required" },
-      { status: 400 }
-    );
-  }
+      const folder = await Folder.create({
+        name,
+        department,
+        year,
+        color,
+        parent,
+        ownerId: user.uid,
+      });
 
-  try {
-    await connectToDatabase();
-
-    const parentRef = parentId && mongoose.Types.ObjectId.isValid(parentId) 
-      ? new mongoose.Types.ObjectId(parentId) 
-      : null;
-
-    // Check for duplicate folder names within the same parent
-    const duplicate = await Folder.findOne({
-      name: name.trim(),
-      year,
-      department,
-      parent: parentRef,
-    });
-
-    if (duplicate) {
       return NextResponse.json(
-        { success: false, error: "A folder with this name already exists in this directory" },
-        { status: 400 }
+        { success: true, data: normalizeFolder(folder.toObject() as FolderLike, user) },
+        { status: 201 }
       );
-    }
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("POST /api/folders", error);
 
-    const folder = await Folder.create({
-      name: name.trim(),
-      department,
-      year,
-      color,
-      parent: parentRef,
-      ownerId: user.uid,
-    });
-
-    return NextResponse.json(
-      { success: true, data: normalizeFolder(folder.toObject() as FolderLike) },
-      { status: 201 }
-    );
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      try {
-        const folder = await upsertLocalFolder({
+      if (isMongoConnectionError(error)) {
+        const parent = resolveLocalParentId(parentId, await readLocalFolders(), user);
+        const folder = await createLocalFolder({
           name,
           department,
           year,
           color,
-          parentId: parentId ?? null,
+          parentId: parent,
           ownerId: user.uid,
         });
-        return NextResponse.json({ success: true, data: folder }, { status: 201 });
-      } catch (err: any) {
-        return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+        return NextResponse.json(
+          { success: true, data: normalizeLocalFolder(folder, user) },
+          { status: 201 }
+        );
       }
-    }
 
-    console.error("[POST /api/folders]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+      return errorResponse("POST /api/folders", error);
+    }
+  } catch (error) {
+    return errorResponse("POST /api/folders", error);
   }
 }
 
 // ─── PATCH ────────────────────────────────────────────────────────
 export async function PATCH(request: NextRequest) {
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: {
-    id?: string;
-    name?: string;
-    department?: string;
-    year?: string;
-    color?: string;
-    parentId?: string | null;
-  };
+  const limited = rateLimited(request, `folders:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
-
-  const { id, name, department, year, color, parentId } = body;
-
-  if (!id) {
-    return NextResponse.json(
-      { success: false, error: "id is required" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    await connectToDatabase();
-
-    const folder = await Folder.findById(id);
-    if (!folder) {
-      return NextResponse.json(
-        { success: false, error: "Folder not found" },
-        { status: 404 }
-      );
+    const body = await readJsonObject(request);
+    const id = requireFolderId(body.id);
+    const fields = validateFolderFields(body, { partial: true });
+    if (Object.keys(fields).length === 0) {
+      throw new ValidationError("No changes supplied");
     }
 
-    // Verify ownership (except for legacy public folders)
-    if (folder.ownerId && folder.ownerId !== user.uid) {
-      return NextResponse.json({ success: false, error: "Forbidden: You do not own this folder" }, { status: 403 });
-    }
-
-    // If updating parentId, check for cycles
-    if (parentId !== undefined && parentId !== (folder.parent ? String(folder.parent) : null)) {
-      const isCycle = await checkMongoFolderCycle(id, parentId);
-      if (isCycle) {
-        return NextResponse.json(
-          { success: false, error: "Cannot move a folder into itself or its descendants" },
-          { status: 400 }
-        );
+    try {
+      await connectToDatabase();
+      const folder = await Folder.findById(id);
+      if (!folder) throw new NotFoundError("Folder not found");
+      if (!canManageResource(ownerOf(folder), user)) {
+        throw new ForbiddenError("You do not have permission to modify this folder");
       }
-    }
 
-    const parentRef = parentId === null 
-      ? null 
-      : parentId && mongoose.Types.ObjectId.isValid(parentId)
-        ? new mongoose.Types.ObjectId(parentId)
-        : folder.parent;
+      const nextParent =
+        fields.parentId !== undefined
+          ? await resolveMongoParentId(fields.parentId, user)
+          : ((folder.parent as mongoose.Types.ObjectId | null) ?? null);
 
-    if (name) folder.name = name.trim();
-    if (department) folder.department = department;
-    if (year) folder.year = year;
-    if (color) folder.color = color;
-    if (parentId !== undefined) folder.parent = parentRef;
+      if (
+        fields.parentId !== undefined &&
+        String(nextParent ?? "") !== String(folder.parent ?? "") &&
+        (await checkMongoFolderCycle(id, fields.parentId ?? null))
+      ) {
+        throw new ConflictError("Cannot move a folder into itself or its descendants");
+      }
 
-    await folder.save();
+      const nextName = fields.name ?? folder.name;
+      const nextDepartment = fields.department ?? folder.department;
+      const nextYear = fields.year ?? folder.year;
 
-    return NextResponse.json({ success: true, data: normalizeFolder(folder.toObject() as FolderLike) });
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      try {
+      await assertMongoDuplicate({
+        name: nextName,
+        department: nextDepartment,
+        year: nextYear,
+        parent: nextParent,
+        excludeId: id,
+      });
+
+      if (fields.name !== undefined) folder.name = fields.name;
+      if (fields.department !== undefined) folder.department = fields.department;
+      if (fields.year !== undefined) folder.year = fields.year;
+      if (fields.color !== undefined) folder.color = fields.color;
+      if (fields.parentId !== undefined) folder.parent = nextParent;
+
+      await folder.save();
+      return NextResponse.json({
+        success: true,
+        data: normalizeFolder(folder.toObject() as FolderLike, user),
+      });
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("PATCH /api/folders", error);
+
+      if (isMongoConnectionError(error)) {
         const folder = await updateLocalFolder({
           id,
-          name,
-          department,
-          year,
-          color,
-          parentId: parentId !== undefined ? parentId : undefined,
-          ownerId: user.uid,
+          name: fields.name,
+          department: fields.department,
+          year: fields.year,
+          color: fields.color,
+          parentId: fields.parentId,
+          actor: user,
         });
-
-        if (!folder) {
-          return NextResponse.json(
-            { success: false, error: "Folder not found" },
-            { status: 404 }
-          );
-        }
-
-        return NextResponse.json({ success: true, data: folder });
-      } catch (err: any) {
-        return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+        if (!folder) throw new NotFoundError("Folder not found");
+        return NextResponse.json({ success: true, data: normalizeLocalFolder(folder, user) });
       }
-    }
 
-    console.error("[PATCH /api/folders]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+      return errorResponse("PATCH /api/folders", error);
+    }
+  } catch (error) {
+    return errorResponse("PATCH /api/folders", error);
   }
 }
 
 // ─── DELETE ───────────────────────────────────────────────────────
 export async function DELETE(request: NextRequest) {
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: { id?: string };
-
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
-
-  const { id } = body;
-
-  if (!id) {
-    return NextResponse.json(
-      { success: false, error: "id is required" },
-      { status: 400 }
-    );
-  }
+  const limited = rateLimited(request, `folders:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    await connectToDatabase();
+    const body = await readJsonObject(request);
+    const id = requireFolderId(body.id);
 
-    const folder = await Folder.findById(id);
-    if (!folder) {
-      return NextResponse.json(
-        { success: false, error: "Folder not found" },
-        { status: 404 }
-      );
-    }
-
-    // Verify ownership (except for legacy public folders)
-    if (folder.ownerId && folder.ownerId !== user.uid) {
-      return NextResponse.json({ success: false, error: "Forbidden: You do not own this folder" }, { status: 403 });
-    }
-
-    const idsToDelete = await getMongoDescendantIds(id);
-
-    // Use MongoDB transaction where supported, with simple delete fallback
-    let session = null;
     try {
-      session = await mongoose.startSession();
-      session.startTransaction();
-      await Folder.deleteMany({ _id: { $in: idsToDelete } }).session(session);
-      await DocFile.deleteMany({ folderId: { $in: idsToDelete } }).session(session);
-      await session.commitTransaction();
-    } catch (txnError) {
-      if (session) await session.abortTransaction();
-      console.warn("[DELETE /api/folders] Transaction failed. Falling back to non-transaction deletes.", txnError);
-      await Folder.deleteMany({ _id: { $in: idsToDelete } });
-      await DocFile.deleteMany({ folderId: { $in: idsToDelete } });
-    } finally {
-      if (session) session.endSession();
-    }
+      await connectToDatabase();
+      const folder = await Folder.findById(id);
+      if (!folder) throw new NotFoundError("Folder not found");
+      if (!canManageResource(ownerOf(folder), user)) {
+        throw new ForbiddenError("You do not have permission to delete this folder");
+      }
 
-    return NextResponse.json({ success: true });
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      const deleted = await deleteLocalFolder(id);
+      const idsToDelete = await getMongoDescendantIds(id);
 
-      if (!deleted) {
-        return NextResponse.json(
-          { success: false, error: "Folder not found" },
-          { status: 404 }
+      let session: mongoose.ClientSession | null = null;
+      try {
+        session = await mongoose.startSession();
+        session.startTransaction();
+        await Folder.deleteMany({ _id: { $in: idsToDelete } }).session(session);
+        await DocFile.deleteMany({ folderId: { $in: idsToDelete } }).session(session);
+        await session.commitTransaction();
+      } catch (txnError) {
+        if (session?.inTransaction()) await session.abortTransaction().catch(() => undefined);
+        console.warn(
+          "[DELETE /api/folders] Transaction failed. Falling back to non-transaction deletes.",
+          txnError
         );
+        await Folder.deleteMany({ _id: { $in: idsToDelete } });
+        await DocFile.deleteMany({ folderId: { $in: idsToDelete } });
+      } finally {
+        if (session) await session.endSession();
       }
 
       return NextResponse.json({ success: true });
-    }
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("DELETE /api/folders", error);
 
-    console.error("[DELETE /api/folders]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+      if (isMongoConnectionError(error)) {
+        const deleted = await deleteLocalFolder(id, user);
+        if (!deleted) throw new NotFoundError("Folder not found");
+        return NextResponse.json({ success: true });
+      }
+
+      return errorResponse("DELETE /api/folders", error);
+    }
+  } catch (error) {
+    return errorResponse("DELETE /api/folders", error);
   }
 }

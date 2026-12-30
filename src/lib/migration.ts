@@ -1,28 +1,43 @@
 import mongoose from "mongoose";
 import Folder from "@/lib/models/Folder";
 import DocFile from "@/lib/models/DocFile";
-import { readJsonArray, writeJsonArray } from "@/lib/localData";
+import { readJsonArray, updateJsonArray } from "@/lib/localData";
+import { normalizeFolderRecord, type LocalFolderRecord } from "@/lib/localFolders";
 import path from "path";
 import { randomUUID } from "crypto";
 
-let isMongoMigrationDone = false;
-let isLocalMigrationDone = false;
+/**
+ * Both migrations are one-shot: the first caller starts the work, every other
+ * caller awaits the same promise. Running them on every request caused
+ * concurrent rewrites of the JSON files (and was a source of lost updates).
+ */
+let mongoMigrationPromise: Promise<void> | null = null;
+let localMigrationPromise: Promise<void> | null = null;
+
+const FOLDER_PATH = path.join(process.cwd(), ".data", "folders.json");
+const FILE_PATH = path.join(process.cwd(), ".data", "files.json");
 
 /**
  * Automatically migrates existing MongoDB files and folders.
  * Links files to folders by name (subject -> folder.name) and sets default fields.
  */
-export async function runMongoMigration() {
-  if (isMongoMigrationDone) return;
+export function runMongoMigration(): Promise<void> {
+  if (!mongoMigrationPromise) {
+    mongoMigrationPromise = migrateMongo().catch((error) => {
+      mongoMigrationPromise = null;
+      throw error;
+    });
+  }
+  return mongoMigrationPromise;
+}
+
+async function migrateMongo(): Promise<void> {
   try {
     console.log("[Migration] Checking MongoDB migration...");
-    
+
     // 1. Ensure all folders have a parent and ownerId
     const unmigratedFolders = await Folder.find({
-      $or: [
-        { parent: { $exists: false } },
-        { ownerId: { $exists: false } }
-      ]
+      $or: [{ parent: { $exists: false } }, { ownerId: { $exists: false } }],
     });
 
     if (unmigratedFolders.length > 0) {
@@ -39,17 +54,16 @@ export async function runMongoMigration() {
       $or: [
         { folderId: { $exists: false } },
         { folderId: null },
-        { ownerId: { $exists: false } }
-      ]
+        { ownerId: { $exists: false } },
+      ],
     });
 
     if (unmigratedFiles.length > 0) {
       console.log(`[Migration] Migrating ${unmigratedFiles.length} files...`);
       for (const file of unmigratedFiles) {
         if (file.ownerId === undefined) file.ownerId = null;
-        
+
         if (!file.folderId) {
-          // Find matching folder
           let folder = await Folder.findOne({
             name: file.subject.trim(),
             year: file.year,
@@ -57,8 +71,9 @@ export async function runMongoMigration() {
           });
 
           if (!folder) {
-            // Create root folder if none exists
-            console.log(`[Migration] Creating root folder "${file.subject}" for file "${file.title}"`);
+            console.log(
+              `[Migration] Creating root folder "${file.subject}" for file "${file.title}"`
+            );
             folder = await Folder.create({
               name: file.subject.trim(),
               year: file.year,
@@ -66,7 +81,7 @@ export async function runMongoMigration() {
               color: file.color || "blue",
               parent: null,
               ownerId: null,
-              filesCount: 0
+              filesCount: 0,
             });
           }
 
@@ -87,7 +102,6 @@ export async function runMongoMigration() {
       }
     }
 
-    isMongoMigrationDone = true;
     console.log("[Migration] MongoDB migration completed successfully!");
   } catch (error) {
     console.error("[Migration] Error running MongoDB migration:", error);
@@ -98,88 +112,102 @@ export async function runMongoMigration() {
  * Automatically migrates local JSON folders and files.
  * Links files to folders by name (subject -> folder.name) and sets default fields.
  */
-export async function runLocalMigration() {
-  if (isLocalMigrationDone) return;
-  try {
-    const FOLDER_PATH = path.join(process.cwd(), ".data", "folders.json");
-    const FILE_PATH = path.join(process.cwd(), ".data", "files.json");
+export function runLocalMigration(): Promise<void> {
+  if (!localMigrationPromise) {
+    localMigrationPromise = migrateLocal().catch((error) => {
+      localMigrationPromise = null;
+      throw error;
+    });
+  }
+  return localMigrationPromise;
+}
 
+async function migrateLocal(): Promise<void> {
+  try {
     console.log("[Migration] Checking Local JSON migration...");
 
-    const folders = await readJsonArray<any>(FOLDER_PATH, []);
-    const files = await readJsonArray<any>(FILE_PATH, []);
+    // 1. Normalize folders and default their fields. Any folder referenced by
+    //    a file but missing from the store is created in the same pass.
+    await updateJsonArray<unknown>(FOLDER_PATH, [], async (rawFolders) => {
+      const folders = rawFolders
+        .map(normalizeFolderRecord)
+        .filter((folder): folder is LocalFolderRecord => folder !== null);
 
-    let modifiedFolders = false;
-    let modifiedFiles = false;
+      const rawFiles = await readJsonArray<Record<string, unknown>>(FILE_PATH, []);
+      const now = new Date().toISOString();
 
-    // 1. Migrate folders (parentId, ownerId)
-    for (const folder of folders) {
-      if (folder.parentId === undefined) {
-        folder.parentId = null;
-        modifiedFolders = true;
-      }
-      if (folder.ownerId === undefined) {
-        folder.ownerId = null;
-        modifiedFolders = true;
-      }
-    }
+      for (const file of rawFiles) {
+        if (file.folderId) continue;
+        const subject = typeof file.subject === "string" ? file.subject.trim() : "";
+        const year = typeof file.year === "string" ? file.year : "2nd Year";
+        const department = typeof file.department === "string" ? file.department : "CSE";
 
-    // 2. Migrate files (folderId, ownerId)
-    for (const file of files) {
-      if (file.ownerId === undefined) {
-        file.ownerId = null;
-        modifiedFiles = true;
-      }
-
-      if (!file.folderId) {
-        // Find matching folder
-        let folder = folders.find(
-          (f) =>
-            f.name.toLowerCase() === file.subject.trim().toLowerCase() &&
-            f.year === file.year &&
-            f.department === file.department
+        const match = folders.find(
+          (folder) =>
+            folder.name.toLowerCase() === subject.toLowerCase() &&
+            folder.year === year &&
+            folder.department === department
         );
+        if (match) continue;
 
-        if (!folder) {
-          console.log(`[Migration] Local creating root folder "${file.subject}" for file "${file.title}"`);
-          folder = {
-            id: randomUUID(),
-            name: file.subject.trim(),
-            year: file.year,
-            department: file.department,
-            color: file.color || "blue",
-            parentId: null,
-            ownerId: null,
-            filesCount: 0,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          };
-          folders.push(folder);
-          modifiedFolders = true;
+        folders.push({
+          id: randomUUID(),
+          name: subject || "Untitled",
+          year,
+          department,
+          color: typeof file.color === "string" ? file.color : "blue",
+          filesCount: 0,
+          parentId: null,
+          ownerId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      return folders;
+    });
+
+    // 2. Ensure every file has an owner and a folder link.
+    const folders = (
+      await readJsonArray<unknown>(FOLDER_PATH, [])
+    )
+      .map(normalizeFolderRecord)
+      .filter((folder): folder is LocalFolderRecord => folder !== null);
+
+    await updateJsonArray<Record<string, unknown>>(FILE_PATH, [], (files) =>
+      files.map((file) => {
+        const next = { ...file };
+        if (next.ownerId === undefined) next.ownerId = null;
+
+        if (!next.folderId) {
+          const subject = typeof next.subject === "string" ? next.subject.trim() : "";
+          const year = typeof next.year === "string" ? next.year : "2nd Year";
+          const department = typeof next.department === "string" ? next.department : "CSE";
+          const match = folders.find(
+            (folder) =>
+              folder.name.toLowerCase() === subject.toLowerCase() &&
+              folder.year === year &&
+              folder.department === department
+          );
+          if (match) next.folderId = match.id;
         }
 
-        file.folderId = folder.id;
-        modifiedFiles = true;
-      }
-    }
+        return next;
+      })
+    );
 
-    // 3. Recount local folder filesCount
-    for (const folder of folders) {
-      const count = files.filter((file) => file.folderId === folder.id).length;
-      if (folder.filesCount !== count) {
-        folder.filesCount = count;
-        modifiedFolders = true;
-      }
-    }
+    // 3. Recount folder files.
+    const files = await readJsonArray<Record<string, unknown>>(FILE_PATH, []);
+    await updateJsonArray<unknown>(FOLDER_PATH, [], (rawFolders) =>
+      rawFolders
+        .map(normalizeFolderRecord)
+        .filter((folder): folder is LocalFolderRecord => folder !== null)
+        .map((folder) => ({
+          ...folder,
+          filesCount: files.filter((file) => file.folderId === folder.id).length,
+        }))
+    );
 
-    if (modifiedFolders) {
-      await writeJsonArray(FOLDER_PATH, folders);
-    }
-    if (modifiedFiles) {
-      await writeJsonArray(FILE_PATH, files);
-    }
-
-    isLocalMigrationDone = true;
     console.log("[Migration] Local JSON migration completed successfully!");
   } catch (error) {
     console.error("[Migration] Error running local JSON migration:", error);

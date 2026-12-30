@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import path from "path";
-import { readJsonArray, writeJsonArray } from "@/lib/localData";
+import { readJsonArray, updateJsonArray } from "@/lib/localData";
 
 export type LocalCourseRecord = {
   id: string;
@@ -44,47 +44,80 @@ function normalizeCourse(value: unknown): LocalCourseRecord | null {
   };
 }
 
-export async function readLocalCourses() {
-  const courses = await readJsonArray<unknown>(FILE_PATH, []);
-  return courses
+function normalizeCourses(raw: unknown[]): LocalCourseRecord[] {
+  return raw
     .map(normalizeCourse)
     .filter((course): course is LocalCourseRecord => course !== null)
     .sort((a, b) => a.code.localeCompare(b.code));
 }
 
-export async function upsertLocalCourse(input: CourseInput) {
-  const now = new Date().toISOString();
-  const courses = await readLocalCourses();
-  const index = courses.findIndex((course) => course.code === input.code && course.title === input.title);
+export async function readLocalCourses(): Promise<LocalCourseRecord[]> {
+  return normalizeCourses(await readJsonArray<unknown>(FILE_PATH, []));
+}
 
-  if (index >= 0) {
-    courses[index] = {
-      ...courses[index],
+/**
+ * Atomic upsert. The identity includes the semester so an elective code used in
+ * several semesters (e.g. CSE-4XXX) is not overwritten across semesters.
+ */
+export async function upsertLocalCourse(input: CourseInput): Promise<LocalCourseRecord> {
+  const now = new Date().toISOString();
+  let result: LocalCourseRecord | null = null;
+
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const courses = normalizeCourses(raw);
+    const index = courses.findIndex(
+      (course) =>
+        course.code === input.code &&
+        course.title === input.title &&
+        course.semesterLabel === input.semesterLabel
+    );
+
+    if (index >= 0) {
+      const next = {
+        ...courses[index]!,
+        department: input.department,
+        creditHours: input.creditHours ?? 3,
+        instructor: input.instructor,
+        updatedAt: now,
+      };
+      courses[index] = next;
+      result = next;
+      return courses;
+    }
+
+    const course: LocalCourseRecord = {
+      id: randomUUID(),
+      code: input.code,
       title: input.title,
       department: input.department,
       creditHours: input.creditHours ?? 3,
       instructor: input.instructor,
       semesterLabel: input.semesterLabel,
+      createdAt: now,
       updatedAt: now,
     };
-    await writeJsonArray(FILE_PATH, courses);
-    return courses[index];
-  }
+    courses.push(course);
+    courses.sort((a, b) => a.code.localeCompare(b.code));
+    result = course;
+    return courses;
+  });
 
-  const course = {
-    id: randomUUID(),
-    code: input.code,
-    title: input.title,
-    department: input.department,
-    creditHours: input.creditHours ?? 3,
-    instructor: input.instructor,
-    semesterLabel: input.semesterLabel,
-    createdAt: now,
-    updatedAt: now,
-  };
+  if (!result) throw new Error("Failed to save course");
+  return result;
+}
 
-  courses.push(course);
-  courses.sort((a, b) => a.code.localeCompare(b.code));
-  await writeJsonArray(FILE_PATH, courses);
-  return course;
+export async function deleteLocalCourse(id: string): Promise<boolean> {
+  let removed = false;
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const courses = normalizeCourses(raw);
+    const next = courses.filter((course) => course.id !== id);
+    removed = next.length !== courses.length;
+    return next;
+  });
+  return removed;
+}
+
+/** Replaces the course collection verbatim; used by the one-time migration. */
+export async function writeLocalCourses(courses: LocalCourseRecord[]): Promise<void> {
+  await updateJsonArray<unknown>(FILE_PATH, [], () => courses);
 }

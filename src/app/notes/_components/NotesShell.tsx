@@ -42,7 +42,7 @@ import {
   Pencil,
   Share2,
 } from "lucide-react";
-import { auth } from "@/lib/firebase";
+import { getFirebaseAuth } from "@/lib/firebase";
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -80,6 +80,8 @@ interface DocFile {
   size?: string;
   folderId?: string | null;
   ownerId?: string | null;
+  canManage?: boolean;
+  canContribute?: boolean;
   breadcrumbs?: { id: string; name: string }[];
 }
 
@@ -91,6 +93,8 @@ interface DocFolder {
   color: "blue" | "yellow" | "grey" | "red" | "green";
   filesCount: number;
   parentId?: string | null;
+  canManage?: boolean;
+  canContribute?: boolean;
 }
 
 // Default seed data for MongoDB
@@ -293,7 +297,8 @@ const staticCoursesBySemester: Record<string, SemesterCourse[]> = {
 
 // Auth Header helper
 const getAuthHeaders = async (): Promise<Record<string, string>> => {
-  const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+  const user = getFirebaseAuth()?.currentUser ?? null;
+  const token = user ? await user.getIdToken() : null;
   return token ? { "Authorization": `Bearer ${token}` } : {};
 };
 
@@ -396,6 +401,12 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   };
 
   useEffect(() => {
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      // Firebase not configured: browse signed out instead of crashing.
+      setIsAuthLoading(false);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       setIsAuthLoading(false);
@@ -406,6 +417,11 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      setAuthError("Sign-in is unavailable: Firebase is not configured. Add the NEXT_PUBLIC_FIREBASE_* values to .env.local.");
+      return;
+    }
     try {
       if (authMode === "signin") {
         await signInWithEmailAndPassword(auth, authEmail, authPassword);
@@ -433,7 +449,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
   const handleSignOut = async () => {
     try {
-      await signOut(auth);
+      const auth = getFirebaseAuth();
+      if (auth) await signOut(auth);
     } catch (err) {
       console.error("Sign out error", err);
     }
@@ -878,15 +895,23 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   const [syncSuccess, setSyncSuccess] = useState(false);
 
   const handleSyncSyllabus = async () => {
+    if (!currentUser) {
+      alert("Please sign in to sync the syllabus.");
+      return;
+    }
     setIsSyncing(true);
     try {
+      const headers = {
+        "Content-Type": "application/json",
+        ...(await getAuthHeaders()),
+      };
       const semestersToSync = SEMESTERS.map((s) => ({ label: s.label, year: s.year, semNumber: s.number }));
 
       // 1. Sync semesters (without courses)
       for (const sem of semestersToSync) {
         await fetch("/api/semesters", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({ label: sem.label, year: sem.year, semNumber: sem.semNumber }),
         });
       }
@@ -897,7 +922,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
         for (const course of courses) {
           await fetch("/api/courses", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
             body: JSON.stringify({ ...course, semesterLabel: sem.label }),
           });
         }
@@ -907,7 +932,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       for (const folder of defaultFolders) {
         await fetch("/api/folders", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(folder),
         });
       }
@@ -916,7 +941,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       for (const file of defaultFiles) {
         await fetch("/api/files", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(file),
         });
       }
@@ -972,12 +997,20 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   const handleAddSemester = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!addSemLabel || !addSemYear || !addSemNumber) return;
+    if (!currentUser) {
+      alert("Please sign in to add a semester.");
+      return;
+    }
     setAddSemLoading(true);
     try {
+      const headers = {
+        "Content-Type": "application/json",
+        ...(await getAuthHeaders()),
+      };
       // 1. Save the semester
       const semRes = await fetch("/api/semesters", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ label: addSemLabel, year: addSemYear, semNumber: addSemNumber }),
       });
       const semJson = await semRes.json();
@@ -988,7 +1021,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       for (const course of validCourses) {
         await fetch("/api/courses", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({ ...course, semesterLabel: addSemLabel }),
         });
       }
@@ -1006,7 +1039,9 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
       setAddSemSuccess(true);
       setTimeout(() => { setAddSemSuccess(false); setIsAddSemesterOpen(false); }, 1500);
-    } catch { /* silently fail */ }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to add semester");
+    }
     finally { setAddSemLoading(false); }
   };
 
@@ -1747,6 +1782,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                     <Share2 className="h-3.5 w-3.5 text-accent" />
                                     Share link
                                   </button>
+                                  {folder.canManage && (
+                                    <>
                                   <button
                                     type="button"
                                     onClick={(event) => {
@@ -1772,6 +1809,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                     <Trash2 className="h-3.5 w-3.5" />
                                     Delete
                                   </button>
+                                    </>
+                                  )}
                                 </motion.div>
                               )}
                             </AnimatePresence>
@@ -2063,6 +2102,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                         transition={{ duration: 0.15 }}
                                         className="absolute right-0 top-6 w-40 rounded-xl border border-border bg-white p-1 shadow-xl dark:bg-[#0b1d1a] z-30"
                                       >
+                                        {folder.canManage && (
                                         <button
                                           type="button"
                                           onClick={(e) => {
@@ -2074,6 +2114,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                           <Pencil className="h-3 w-3 text-accent" />
                                           Rename
                                         </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={(e) => {
@@ -2085,6 +2126,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                           <Share2 className="h-3 w-3 text-accent" />
                                           Share link
                                         </button>
+                                        {folder.canManage && (
+                                          <>
                                         <button
                                           type="button"
                                           onClick={(e) => {
@@ -2110,6 +2153,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                           <Trash2 className="h-3 w-3" />
                                           Delete
                                         </button>
+                                          </>
+                                        )}
                                       </motion.div>
                                     )}
                                   </AnimatePresence>
@@ -2207,6 +2252,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                           transition={{ duration: 0.15 }}
                                           className="absolute right-0 top-6 w-32 rounded-xl border border-border bg-white p-1 shadow-xl dark:bg-[#0b1d1a] z-30"
                                         >
+                                          {file.canManage && (
+                                            <>
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -2231,6 +2278,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                                             <Trash2 className="h-3 w-3" />
                                             Delete
                                           </button>
+                                            </>
+                                          )}
                                         </motion.div>
                                       )}
                                     </AnimatePresence>
@@ -2359,7 +2408,14 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                       </div>
                     </div>
                   <button
-                    onClick={() => setIsAddSemesterOpen(true)}
+                    onClick={() => {
+                      if (!currentUser) {
+                        setIsAuthOpen(true);
+                        return;
+                      }
+                      setIsAddSemesterOpen(true);
+                    }}
+                    title={currentUser ? "Add a semester" : "Sign in to add a semester"}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-accent-foreground font-bold text-xs hover:bg-accent/90 transition-colors shadow-md shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />

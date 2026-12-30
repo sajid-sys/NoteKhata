@@ -8,17 +8,8 @@
 import mongoose from "mongoose";
 import dns from "dns/promises";
 
-const MONGODB_URI = process.env.MONGODB_URI as string;
-
-if (!MONGODB_URI) {
-  throw new Error(
-    "Please define the MONGODB_URI environment variable in .env.local"
-  );
-}
-
 // Extend the NodeJS global type to cache the Mongoose connection
 declare global {
-  // eslint-disable-next-line no-var
   var _mongooseCache: {
     conn: typeof mongoose | null;
     promise: Promise<typeof mongoose> | null;
@@ -33,6 +24,15 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
     return cached.conn;
   }
 
+  // Read the URI at call time, not import time, so `next build` can load
+  // route modules without a database configured.
+  const MONGODB_URI = process.env.MONGODB_URI;
+  if (!MONGODB_URI) {
+    throw new Error(
+      "Please define the MONGODB_URI environment variable in .env.local"
+    );
+  }
+
   if (!cached.promise) {
     // Try a normal connect first. If it fails due to SRV/DNS issues
     // (common on restricted networks), attempt a programmatic SRV
@@ -41,8 +41,8 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
     cached.promise = (async () => {
       try {
         return await mongoose.connect(MONGODB_URI, { bufferCommands: false });
-      } catch (err: any) {
-        const message = String(err?.message ?? err);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
         // Only attempt fallback for SRV/DNS related failures
         if (/querySrv|ECONNREFUSED|ENOTFOUND|MongooseServerSelectionError|MongoNetworkError/i.test(message)) {
           try {
@@ -70,7 +70,7 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
 
             // Retry connecting with fallback URI
             return await mongoose.connect(fallbackUri, { bufferCommands: false });
-          } catch (fallbackErr) {
+          } catch {
             // rethrow the original error if fallback fails
             cached.promise = null;
             throw err;
@@ -85,13 +85,11 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
 
   cached.conn = await cached.promise;
 
-  // Run the data migration asynchronously once connected
-  try {
-    const { runMongoMigration } = require("./migration");
-    void runMongoMigration();
-  } catch (err) {
-    console.error("Failed to start MongoDB auto-migration:", err);
-  }
+  // Run the data migration asynchronously once connected. It is one-shot
+  // (see lib/migration.ts), so this stays cheap on hot reload.
+  void import("./migration")
+    .then(({ runMongoMigration }) => runMongoMigration())
+    .catch((err) => console.error("Failed to start MongoDB auto-migration:", err));
 
   return cached.conn;
 }

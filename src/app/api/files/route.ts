@@ -4,18 +4,55 @@ import { connectToDatabase } from "@/lib/mongodb";
 import DocFile from "@/lib/models/DocFile";
 import Folder from "@/lib/models/Folder";
 import type { IFolder } from "@/lib/models/Folder";
-import { verifyAuth } from "@/lib/auth";
-import { isMongoConnectionError } from "@/lib/localFolders";
+import { optionalAuth, verifyAuth } from "@/lib/auth";
+import { canContributeTo, canManageResource, type Actor } from "@/lib/authz";
+import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { errorResponse, fail, rateLimited } from "@/lib/api";
 import {
-  readLocalFiles,
+  cleanSearch,
+  escapeRegex,
+  isValidResourceId,
+  parsePagination,
+  readJsonObject,
+  requireText,
+  validateFileFields,
+} from "@/lib/validation";
+import { isMongoConnectionError, readLocalFolders, type LocalFolderRecord } from "@/lib/localFolders";
+import {
   createLocalFile,
-  updateLocalFile,
   deleteLocalFile,
+  readLocalFiles,
+  updateLocalFile,
+  type LocalFileRecord,
 } from "@/lib/localFiles";
 
-function normalizeFile(file: any) {
+type FileLike = {
+  _id?: unknown;
+  id?: unknown;
+  title: string;
+  subject: string;
+  department: string;
+  year: string;
+  type: string;
+  uploadedBy: string;
+  uploadDate: string;
+  driveId: string;
+  color: string;
+  size?: string;
+  folderId?: unknown;
+  ownerId?: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+};
+
+function ownerOf(file: { ownerId?: string | null }): string | null {
+  return typeof file.ownerId === "string" && file.ownerId ? file.ownerId : null;
+}
+
+function normalizeFile(file: FileLike, actor: Actor | null) {
+  const ownerId = ownerOf(file);
   return {
-    id: String(file._id ?? file.id),
+    id: String(file.id ?? file._id),
     title: file.title,
     subject: file.subject,
     department: file.department,
@@ -27,10 +64,15 @@ function normalizeFile(file: any) {
     color: file.color,
     size: file.size,
     folderId: file.folderId ? String(file.folderId) : null,
-    ownerId: file.ownerId ? String(file.ownerId) : null,
+    canManage: canManageResource(ownerId, actor),
+    canContribute: canContributeTo(ownerId, actor),
     createdAt: file.createdAt,
     updatedAt: file.updatedAt,
   };
+}
+
+function normalizeLocalFile(file: LocalFileRecord, actor: Actor | null) {
+  return normalizeFile(file as unknown as FileLike, actor);
 }
 
 // Helper to get breadcrumbs for files in search results
@@ -39,15 +81,14 @@ async function getMongoBreadcrumbs(folderId: string): Promise<{ id: string; name
   let currentId: string | null = folderId;
   const visited = new Set<string>();
 
-  while (currentId && !visited.has(currentId)) {
+  while (currentId && !visited.has(currentId) && visited.size < 100) {
     visited.add(currentId);
     if (!mongoose.Types.ObjectId.isValid(currentId)) break;
-    const folder = await Folder.findById(currentId).lean() as (IFolder & { _id: mongoose.Types.ObjectId }) | null;
+    const folder = (await Folder.findById(currentId).lean()) as
+      | (IFolder & { _id: mongoose.Types.ObjectId })
+      | null;
     if (!folder) break;
-    crumbs.unshift({
-      id: String(folder._id),
-      name: folder.name,
-    });
+    crumbs.unshift({ id: String(folder._id), name: folder.name });
     currentId = folder.parent ? String(folder.parent) : null;
   }
 
@@ -55,39 +96,108 @@ async function getMongoBreadcrumbs(folderId: string): Promise<{ id: string; name
 }
 
 // Helper for local file breadcrumbs lookup
-function getLocalBreadcrumbs(folderId: string, folders: any[]): { id: string; name: string }[] {
+function getLocalBreadcrumbs(
+  folderId: string,
+  folders: LocalFolderRecord[]
+): { id: string; name: string }[] {
   const crumbs: { id: string; name: string }[] = [];
   let currentId: string | null = folderId;
   const visited = new Set<string>();
 
-  while (currentId && !visited.has(currentId)) {
+  while (currentId && !visited.has(currentId) && visited.size < 100) {
     visited.add(currentId);
     const folder = folders.find((f) => f.id === currentId);
     if (!folder) break;
-    crumbs.unshift({
-      id: folder.id,
-      name: folder.name,
-    });
+    crumbs.unshift({ id: folder.id, name: folder.name });
     currentId = folder.parentId ?? null;
   }
 
   return crumbs;
 }
 
+/**
+ * `filesCount` is a derived value, so recompute it instead of trusting `$inc`
+ * (which can go negative and drift when a write partially fails).
+ */
+async function syncFolderFilesCount(folderId: unknown): Promise<void> {
+  if (!folderId) return;
+  const id = String(folderId);
+  if (!mongoose.Types.ObjectId.isValid(id)) return;
+  const count = await DocFile.countDocuments({ folderId: id });
+  await Folder.updateOne({ _id: id }, { $set: { filesCount: count } });
+}
+
+async function resolveMongoFolderId(
+  folderId: string | null | undefined,
+  actor: Actor,
+  { allowCreate, subject, department, year, color }: {
+    allowCreate: boolean;
+    subject: string;
+    department: string;
+    year: string;
+    color: string;
+  }
+): Promise<mongoose.Types.ObjectId> {
+  if (folderId) {
+    if (!mongoose.Types.ObjectId.isValid(folderId)) {
+      throw new ValidationError("Folder not found");
+    }
+    const folder = await Folder.findById(folderId);
+    if (!folder) throw new ValidationError("Folder not found");
+    if (!canContributeTo(ownerOf(folder), actor)) {
+      throw new ForbiddenError("You do not have permission to add notes to this folder");
+    }
+    return folder._id as mongoose.Types.ObjectId;
+  }
+
+  if (!allowCreate) throw new ValidationError("Folder not found");
+
+  const existing = await Folder.findOne({
+    name: subject,
+    year,
+    department,
+    parent: null,
+    $or: [{ ownerId: actor.uid }, { ownerId: null }],
+  });
+  if (existing) return existing._id as mongoose.Types.ObjectId;
+
+  const created = await Folder.create({
+    name: subject,
+    year,
+    department,
+    color,
+    filesCount: 0,
+    parent: null,
+    ownerId: actor.uid,
+  });
+  return created._id as mongoose.Types.ObjectId;
+}
+
+function requireFileId(value: unknown): string {
+  const id = requireText(value, "id", 64);
+  if (!isValidResourceId(id)) throw new NotFoundError("File not found");
+  return id;
+}
+
 // ─── GET ──────────────────────────────────────────────────────────
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const folderId = searchParams.get("folderId"); // e.g. "null" or some ObjectId
-  const search = searchParams.get("search");
-  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
-  const limit = Math.min(200, Math.max(1, parseInt(searchParams.get("limit") || "100", 10)));
+  const search = cleanSearch(searchParams.get("search"));
+  const { page, limit } = parsePagination(searchParams);
+  const actor = await optionalAuth(request);
 
   try {
     await connectToDatabase();
 
     // folderId comes from the URL (/notes/files/:folderId) and may be malformed;
     // nothing can match it, so return an empty list instead of a 500.
-    if (!search && folderId && folderId !== "null" && !mongoose.Types.ObjectId.isValid(folderId)) {
+    if (
+      !search &&
+      folderId &&
+      folderId !== "null" &&
+      !mongoose.Types.ObjectId.isValid(folderId)
+    ) {
       return NextResponse.json({
         success: true,
         data: [],
@@ -95,16 +205,13 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    let query: any = {};
+    const query: Record<string, unknown> = {};
     if (search) {
-      // Search matches title, subject, or uploader
-      query.$or = [
-        { title: { $regex: search, $options: "i" } },
-        { subject: { $regex: search, $options: "i" } },
-        { uploadedBy: { $regex: search, $options: "i" } },
-      ];
+      const pattern = { $regex: escapeRegex(search), $options: "i" };
+      query.$or = [{ title: pattern }, { subject: pattern }, { uploadedBy: pattern }];
     } else if (folderId !== null) {
-      query.folderId = folderId === "null" || !folderId ? null : new mongoose.Types.ObjectId(folderId);
+      query.folderId =
+        folderId === "null" || !folderId ? null : new mongoose.Types.ObjectId(folderId);
     }
 
     const total = await DocFile.countDocuments(query);
@@ -114,22 +221,18 @@ export async function GET(request: NextRequest) {
       .limit(limit)
       .lean();
 
-    // Map files and fetch parent breadcrumbs context for search results
     const normalized = await Promise.all(
-      files.map(async (file: any) => {
-        const item = normalizeFile(file);
-        let breadcrumbs: any[] = [];
+      files.map(async (file) => {
+        const item = normalizeFile(file as unknown as FileLike, actor);
+        let breadcrumbs: { id: string; name: string }[] = [];
         if (file.folderId) {
           try {
             breadcrumbs = await getMongoBreadcrumbs(String(file.folderId));
-          } catch (e) {
-            console.error("Failed to get breadcrumbs for file:", file._id, e);
+          } catch (error) {
+            console.error("[GET /api/files] breadcrumb lookup failed:", error);
           }
         }
-        return {
-          ...item,
-          breadcrumbs,
-        };
+        return { ...item, breadcrumbs };
       })
     );
 
@@ -139,39 +242,33 @@ export async function GET(request: NextRequest) {
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
   } catch (error: unknown) {
+    if (error instanceof AppError) return errorResponse("GET /api/files", error);
+
     if (isMongoConnectionError(error)) {
       const files = await readLocalFiles();
 
       let filtered = files;
       if (search) {
+        const needle = search.toLowerCase();
         filtered = files.filter(
-          (f) =>
-            f.title.toLowerCase().includes(search.toLowerCase()) ||
-            f.subject.toLowerCase().includes(search.toLowerCase()) ||
-            f.uploadedBy.toLowerCase().includes(search.toLowerCase())
+          (file) =>
+            file.title.toLowerCase().includes(needle) ||
+            file.subject.toLowerCase().includes(needle) ||
+            file.uploadedBy.toLowerCase().includes(needle)
         );
       } else if (folderId !== null) {
         const targetFolder = folderId === "null" || !folderId ? null : folderId;
-        filtered = files.filter((f) => f.folderId === targetFolder);
+        filtered = files.filter((file) => (file.folderId ?? null) === targetFolder);
       }
 
       const total = filtered.length;
       const paginated = filtered.slice((page - 1) * limit, page * limit);
-
-      // Attach local breadcrumbs context
-      const { readLocalFolders } = require("@/lib/localFolders");
       const folders = await readLocalFolders();
 
-      const normalized = paginated.map((file) => {
-        let breadcrumbs: any[] = [];
-        if (file.folderId) {
-          breadcrumbs = getLocalBreadcrumbs(file.folderId, folders);
-        }
-        return {
-          ...file,
-          breadcrumbs,
-        };
-      });
+      const normalized = paginated.map((file) => ({
+        ...normalizeLocalFile(file, actor),
+        breadcrumbs: file.folderId ? getLocalBreadcrumbs(file.folderId, folders) : [],
+      }));
 
       return NextResponse.json({
         success: true,
@@ -180,318 +277,229 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    console.error("[GET /api/files]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+    return errorResponse("GET /api/files", error);
   }
 }
 
 // ─── POST ─────────────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: {
-    title?: string;
-    subject?: string;
-    department?: string;
-    year?: string;
-    type?: string;
-    uploadedBy?: string;
-    driveId?: string;
-    color?: string;
-    size?: string;
-    folderId?: string | null;
-  };
+  const limited = rateLimited(request, `files:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
+    const body = await readJsonObject(request);
+    const fields = validateFileFields(body);
+    const title = fields.title!;
+    const subject = fields.subject!;
+    const department = fields.department!;
+    const year = fields.year!;
+    const type = fields.type!;
+    const driveId = fields.driveId!;
+    const color = fields.color!;
+    const folderId = fields.folderId ?? null;
+    const uploadedBy =
+      user.displayName?.trim() || user.email?.trim() || "Anonymous Student";
 
-  const {
-    title,
-    subject,
-    department,
-    year,
-    type,
-    uploadedBy,
-    driveId,
-    color,
-    size,
-    folderId,
-  } = body;
+    try {
+      await connectToDatabase();
 
-  if (!title || !subject || !department || !year || !type || !uploadedBy || !driveId || !color) {
-    return NextResponse.json(
-      { success: false, error: "Missing required fields" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    await connectToDatabase();
-
-    const targetFolderId = folderId && mongoose.Types.ObjectId.isValid(folderId) 
-      ? new mongoose.Types.ObjectId(folderId) 
-      : null;
-
-    // 1. Create the DocFile document
-    const fileDate = new Date().toISOString().split("T")[0];
-    const newFile = await DocFile.create({
-      title,
-      subject: subject.trim(),
-      department,
-      year,
-      type,
-      uploadedBy,
-      uploadDate: fileDate,
-      driveId,
-      color,
-      folderId: targetFolderId,
-      ownerId: user.uid,
-      size: size || "1.0 MB",
-    });
-
-    // 2. Increment folder filesCount
-    let f = null;
-    if (targetFolderId) {
-      f = await Folder.findById(targetFolderId);
-    }
-    if (!f) {
-      // Fallback matching by name+year+department
-      f = await Folder.findOne({ name: subject.trim(), year, department });
-    }
-
-    if (f) {
-      await Folder.updateOne({ _id: f._id }, { $inc: { filesCount: 1 } });
-    } else {
-      // Create folder if it doesn't exist
-      await Folder.create({
-        name: subject.trim(),
+      const targetFolderId = await resolveMongoFolderId(folderId, user, {
+        allowCreate: true,
+        subject,
         department,
         year,
         color,
-        filesCount: 1,
-        parent: null,
-        ownerId: user.uid,
       });
-    }
 
-    return NextResponse.json({ success: true, data: normalizeFile(newFile.toObject()) }, { status: 201 });
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      const newFile = await createLocalFile({
+      const newFile = await DocFile.create({
         title,
         subject,
         department,
         year,
         type,
         uploadedBy,
+        uploadDate: new Date().toISOString().split("T")[0],
         driveId,
         color,
-        size,
-        folderId: folderId ?? null,
+        folderId: targetFolderId,
         ownerId: user.uid,
+        size: fields.size || "1.0 MB",
       });
 
-      return NextResponse.json({ success: true, data: newFile }, { status: 201 });
-    }
+      await syncFolderFilesCount(targetFolderId);
 
-    console.error("[POST /api/files]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+      return NextResponse.json(
+        { success: true, data: normalizeFile(newFile.toObject() as unknown as FileLike, user) },
+        { status: 201 }
+      );
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("POST /api/files", error);
+
+      if (isMongoConnectionError(error)) {
+        const newFile = await createLocalFile(
+          {
+            title,
+            subject,
+            department,
+            year,
+            type,
+            uploadedBy,
+            driveId,
+            color,
+            size: fields.size,
+            folderId,
+            ownerId: user.uid,
+          },
+          user
+        );
+        return NextResponse.json(
+          { success: true, data: normalizeLocalFile(newFile, user) },
+          { status: 201 }
+        );
+      }
+
+      return errorResponse("POST /api/files", error);
+    }
+  } catch (error) {
+    return errorResponse("POST /api/files", error);
   }
 }
 
 // ─── PATCH ────────────────────────────────────────────────────────
 export async function PATCH(request: NextRequest) {
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: {
-    id?: string;
-    title?: string;
-    subject?: string;
-    department?: string;
-    year?: string;
-    type?: string;
-    driveId?: string;
-    color?: string;
-    size?: string;
-    folderId?: string | null;
-  };
+  const limited = rateLimited(request, `files:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
-
-  const { id, title, subject, department, year, type, driveId, color, size, folderId } = body;
-
-  if (!id) {
-    return NextResponse.json(
-      { success: false, error: "id is required" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    await connectToDatabase();
-
-    const file = await DocFile.findById(id);
-    if (!file) {
-      return NextResponse.json({ success: false, error: "File not found" }, { status: 404 });
+    const body = await readJsonObject(request);
+    const id = requireFileId(body.id);
+    const fields = validateFileFields(body, { partial: true });
+    if (Object.keys(fields).length === 0) {
+      throw new ValidationError("No changes supplied");
     }
 
-    // Verify ownership (except for legacy public files)
-    if (file.ownerId && file.ownerId !== user.uid) {
-      return NextResponse.json({ success: false, error: "Forbidden: You do not own this note" }, { status: 403 });
-    }
+    try {
+      await connectToDatabase();
 
-    // Handle filesCount adjustments in folders if moving folders
-    const targetFolderId = folderId === null 
-      ? null 
-      : folderId && mongoose.Types.ObjectId.isValid(folderId)
-        ? new mongoose.Types.ObjectId(folderId)
-        : file.folderId;
-
-    if (folderId !== undefined && String(file.folderId) !== String(targetFolderId)) {
-      if (file.folderId) {
-        await Folder.updateOne({ _id: file.folderId }, { $inc: { filesCount: -1 } });
+      const file = await DocFile.findById(id);
+      if (!file) throw new NotFoundError("File not found");
+      if (!canManageResource(ownerOf(file), user)) {
+        throw new ForbiddenError("You do not have permission to modify this note");
       }
-      if (targetFolderId) {
-        await Folder.updateOne({ _id: targetFolderId }, { $inc: { filesCount: 1 } });
+
+      const previousFolderId = file.folderId ?? null;
+      let nextFolderId = previousFolderId;
+
+      if (fields.folderId !== undefined) {
+        if (fields.folderId === null) {
+          nextFolderId = null;
+        } else {
+          if (!mongoose.Types.ObjectId.isValid(fields.folderId)) {
+            throw new ValidationError("Folder not found");
+          }
+          const target = await Folder.findById(fields.folderId);
+          if (!target) throw new ValidationError("Folder not found");
+          if (!canContributeTo(ownerOf(target), user)) {
+            throw new ForbiddenError("You do not have permission to move a note into that folder");
+          }
+          nextFolderId = target._id as mongoose.Types.ObjectId;
+        }
+        file.folderId = nextFolderId;
       }
-    }
 
-    if (title) file.title = title;
-    if (subject) file.subject = subject.trim();
-    if (department) file.department = department;
-    if (year) file.year = year;
-    if (type) file.type = type;
-    if (driveId) file.driveId = driveId;
-    if (color) file.color = color;
-    if (size) file.size = size;
-    if (folderId !== undefined) file.folderId = targetFolderId;
+      if (fields.title !== undefined) file.title = fields.title;
+      if (fields.subject !== undefined) file.subject = fields.subject;
+      if (fields.department !== undefined) file.department = fields.department;
+      if (fields.year !== undefined) file.year = fields.year;
+      if (fields.type !== undefined) file.type = fields.type;
+      if (fields.driveId !== undefined) file.driveId = fields.driveId;
+      if (fields.color !== undefined) file.color = fields.color;
+      if (fields.size !== undefined) file.size = fields.size;
 
-    await file.save();
+      await file.save();
 
-    return NextResponse.json({ success: true, data: normalizeFile(file.toObject()) });
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      const updated = await updateLocalFile({
-        id,
-        title,
-        subject,
-        department,
-        year,
-        type,
-        driveId,
-        color,
-        size,
-        folderId: folderId !== undefined ? folderId : undefined,
-        ownerId: user.uid,
+      if (String(previousFolderId ?? "") !== String(nextFolderId ?? "")) {
+        await syncFolderFilesCount(previousFolderId);
+        await syncFolderFilesCount(nextFolderId);
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: normalizeFile(file.toObject() as unknown as FileLike, user),
       });
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("PATCH /api/files", error);
 
-      if (!updated) {
-        return NextResponse.json({ success: false, error: "File not found" }, { status: 404 });
+      if (isMongoConnectionError(error)) {
+        const updated = await updateLocalFile({
+          id,
+          title: fields.title,
+          subject: fields.subject,
+          department: fields.department,
+          year: fields.year,
+          type: fields.type,
+          driveId: fields.driveId,
+          color: fields.color,
+          size: fields.size,
+          folderId: fields.folderId,
+          actor: user,
+        });
+
+        if (!updated) throw new NotFoundError("File not found");
+        return NextResponse.json({ success: true, data: normalizeLocalFile(updated, user) });
       }
 
-      return NextResponse.json({ success: true, data: updated });
+      return errorResponse("PATCH /api/files", error);
     }
-
-    console.error("[PATCH /api/files]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+  } catch (error) {
+    return errorResponse("PATCH /api/files", error);
   }
 }
 
 // ─── DELETE ───────────────────────────────────────────────────────
 export async function DELETE(request: NextRequest) {
   const user = await verifyAuth(request);
-  if (!user) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-  }
+  if (!user) return fail("Unauthorized", 401);
 
-  let body: { id?: string };
-
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: "Invalid JSON body" },
-      { status: 400 }
-    );
-  }
-
-  const { id } = body;
-
-  if (!id) {
-    return NextResponse.json(
-      { success: false, error: "id is required" },
-      { status: 400 }
-    );
-  }
+  const limited = rateLimited(request, `files:write:${user.uid}`, { limit: 60 });
+  if (limited) return limited;
 
   try {
-    await connectToDatabase();
+    const body = await readJsonObject(request);
+    const id = requireFileId(body.id);
 
-    const file = await DocFile.findById(id);
-    if (!file) {
-      return NextResponse.json({ success: false, error: "File not found" }, { status: 404 });
-    }
+    try {
+      await connectToDatabase();
 
-    // Verify ownership (except for legacy public files)
-    if (file.ownerId && file.ownerId !== user.uid) {
-      return NextResponse.json({ success: false, error: "Forbidden: You do not own this note" }, { status: 403 });
-    }
-
-    // Decrement filesCount
-    if (file.folderId) {
-      await Folder.updateOne({ _id: file.folderId }, { $inc: { filesCount: -1 } });
-    }
-
-    await DocFile.findByIdAndDelete(id);
-
-    return NextResponse.json({ success: true });
-  } catch (error: unknown) {
-    if (isMongoConnectionError(error)) {
-      const deleted = await deleteLocalFile(id);
-
-      if (!deleted) {
-        return NextResponse.json({ success: false, error: "File not found" }, { status: 404 });
+      const file = await DocFile.findById(id);
+      if (!file) throw new NotFoundError("File not found");
+      if (!canManageResource(ownerOf(file), user)) {
+        throw new ForbiddenError("You do not have permission to delete this note");
       }
 
-      return NextResponse.json({ success: true });
-    }
+      const folderId = file.folderId ?? null;
+      await DocFile.findByIdAndDelete(id);
+      await syncFolderFilesCount(folderId);
 
-    console.error("[DELETE /api/files]", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
+      return NextResponse.json({ success: true });
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse("DELETE /api/files", error);
+
+      if (isMongoConnectionError(error)) {
+        const deleted = await deleteLocalFile(id, user);
+        if (!deleted) throw new NotFoundError("File not found");
+        return NextResponse.json({ success: true });
+      }
+
+      return errorResponse("DELETE /api/files", error);
+    }
+  } catch (error) {
+    return errorResponse("DELETE /api/files", error);
   }
 }

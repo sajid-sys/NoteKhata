@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import path from "path";
-import { readJsonArray, writeJsonArray } from "@/lib/localData";
+import { readJsonArray, updateJsonArray } from "@/lib/localData";
 
 export type LocalSemesterRecord = {
   id: string;
@@ -35,41 +35,63 @@ function normalizeSemester(value: unknown): LocalSemesterRecord | null {
   };
 }
 
-export async function readLocalSemesters() {
-  const semesters = await readJsonArray<unknown>(FILE_PATH, []);
-  return semesters
+function normalizeSemesters(raw: unknown[]): LocalSemesterRecord[] {
+  return raw
     .map(normalizeSemester)
     .filter((semester): semester is LocalSemesterRecord => semester !== null)
     .sort((a, b) => a.semNumber - b.semNumber);
 }
 
-export async function upsertLocalSemester(input: SemesterInput) {
-  const now = new Date().toISOString();
-  const semesters = await readLocalSemesters();
-  const index = semesters.findIndex((semester) => semester.label === input.label);
+export async function readLocalSemesters(): Promise<LocalSemesterRecord[]> {
+  return normalizeSemesters(await readJsonArray<unknown>(FILE_PATH, []));
+}
 
-  if (index >= 0) {
-    semesters[index] = {
-      ...semesters[index],
+/** Atomic upsert keyed by label. */
+export async function upsertLocalSemester(input: SemesterInput): Promise<LocalSemesterRecord> {
+  const now = new Date().toISOString();
+  let result: LocalSemesterRecord | null = null;
+
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const semesters = normalizeSemesters(raw);
+    const index = semesters.findIndex((semester) => semester.label === input.label);
+
+    if (index >= 0) {
+      const next = {
+        ...semesters[index]!,
+        year: input.year,
+        semNumber: input.semNumber,
+        updatedAt: now,
+      };
+      semesters[index] = next;
+      result = next;
+      return semesters;
+    }
+
+    const semester: LocalSemesterRecord = {
+      id: randomUUID(),
+      label: input.label,
       year: input.year,
       semNumber: input.semNumber,
+      createdAt: now,
       updatedAt: now,
     };
-    await writeJsonArray(FILE_PATH, semesters);
-    return semesters[index];
-  }
+    semesters.push(semester);
+    semesters.sort((a, b) => a.semNumber - b.semNumber);
+    result = semester;
+    return semesters;
+  });
 
-  const semester = {
-    id: randomUUID(),
-    label: input.label,
-    year: input.year,
-    semNumber: input.semNumber,
-    createdAt: now,
-    updatedAt: now,
-  };
+  if (!result) throw new Error("Failed to save semester");
+  return result;
+}
 
-  semesters.push(semester);
-  semesters.sort((a, b) => a.semNumber - b.semNumber);
-  await writeJsonArray(FILE_PATH, semesters);
-  return semester;
+export async function deleteLocalSemester(id: string): Promise<boolean> {
+  let removed = false;
+  await updateJsonArray<unknown>(FILE_PATH, [], (raw) => {
+    const semesters = normalizeSemesters(raw);
+    const next = semesters.filter((semester) => semester.id !== id);
+    removed = next.length !== semesters.length;
+    return next;
+  });
+  return removed;
 }
