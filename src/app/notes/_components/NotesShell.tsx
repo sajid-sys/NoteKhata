@@ -291,6 +291,17 @@ const staticCoursesBySemester: Record<string, SemesterCourse[]> = {
   ],
 };
 
+// Auth Header helper
+const getAuthHeaders = async (): Promise<Record<string, string>> => {
+  const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+  return token ? { "Authorization": `Bearer ${token}` } : {};
+};
+
+// Folders and files say whether the viewer may manage them, so these reads
+// must carry the sign-in token too.
+const fetchWithAuth = async (url: string) =>
+  fetch(url, { headers: await getAuthHeaders() }).then((r) => r.json());
+
 export default function NotesShell({ children }: { children?: React.ReactNode }) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -501,17 +512,11 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
     openFolderMenuIdRef.current = openFolderMenuId;
   }, [openFolderMenuId]);
 
-  // Auth Header helper
-  const getAuthHeaders = async (): Promise<Record<string, string>> => {
-    const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
-    return token ? { "Authorization": `Bearer ${token}` } : {};
-  };
-
   // Fetch all folders flat for move lists and selectors
   const fetchAllFolders = async () => {
     setIsFoldersListLoading(true);
     try {
-      const res = await fetch("/api/folders").then((r) => r.json());
+      const res = await fetchWithAuth("/api/folders");
       if (res.success) {
         setAllFoldersList(res.data);
       }
@@ -543,8 +548,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
         }
 
         const [foldersRes, filesRes] = await Promise.all([
-          fetch(foldersUrl).then((r) => r.json()),
-          fetch(filesUrl).then((r) => r.json()),
+          fetchWithAuth(foldersUrl),
+          fetchWithAuth(filesUrl),
         ]);
         if (isStale) return;
 
@@ -578,7 +583,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
     return () => {
       isStale = true;
     };
-  }, [selectedFolderId, searchQuery]);
+    // The uid reloads the permissions after signing in or out.
+  }, [selectedFolderId, searchQuery, currentUser?.uid]);
 
   const handleAddFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -605,7 +611,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
       // Re-fetch current directory folders
       const foldersUrl = `/api/folders?parentId=${selectedFolderId || "null"}`;
-      const foldersRes = await fetch(foldersUrl).then((r) => r.json());
+      const foldersRes = await fetchWithAuth(foldersUrl);
       if (foldersRes.success) setFolders(foldersRes.data);
 
       setAddFolderSuccess(true);
@@ -776,7 +782,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
         clearFolderSelection();
       } else {
         const foldersUrl = `/api/folders?parentId=${selectedFolderId || "null"}`;
-        const foldersRes = await fetch(foldersUrl).then((r) => r.json());
+        const foldersRes = await fetchWithAuth(foldersUrl);
         if (foldersRes.success) setFolders(foldersRes.data);
       }
       setIsMoveFolderOpen(false);
@@ -920,8 +926,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       const [semRes, courseRes, foldersRes, filesRes] = await Promise.all([
         fetch("/api/semesters").then((r) => r.json()),
         fetch("/api/courses").then((r) => r.json()),
-        fetch(`/api/folders?parentId=${selectedFolderId || "null"}`).then((r) => r.json()),
-        fetch(`/api/files?folderId=${selectedFolderId || "null"}`).then((r) => r.json()),
+        fetchWithAuth(`/api/folders?parentId=${selectedFolderId || "null"}`),
+        fetchWithAuth(`/api/files?folderId=${selectedFolderId || "null"}`),
       ]);
       if (semRes.success) setDbSemesters(semRes.data);
       if (courseRes.success) setDbCourses(courseRes.data);
@@ -1065,8 +1071,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
       // Re-fetch current directory folders and files
       const [foldersRes, filesRes] = await Promise.all([
-        fetch(`/api/folders?parentId=${selectedFolderId || "null"}`).then((r) => r.json()),
-        fetch(`/api/files?folderId=${selectedFolderId || "null"}`).then((r) => r.json()),
+        fetchWithAuth(`/api/folders?parentId=${selectedFolderId || "null"}`),
+        fetchWithAuth(`/api/files?folderId=${selectedFolderId || "null"}`),
       ]);
       if (foldersRes.success) setFolders(foldersRes.data);
       if (filesRes.success) setFiles(filesRes.data);
