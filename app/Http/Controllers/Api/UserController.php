@@ -4,18 +4,22 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\ApiException;
 use App\Models\Member;
+use App\Support\Actor;
 use App\Support\Input;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
-/** The people who have signed in, for administrators. */
+/**
+ * The people who have signed in, for administrators. A CR who is allowed to
+ * sees only the students here, and changes only their semester.
+ */
 class UserController extends ApiController
 {
     private const ADMINS_ONLY = 'Only an administrator can manage users';
 
     public function index(Request $request): JsonResponse
     {
-        $this->admin($request, 'users-read', 240, self::ADMINS_ONLY);
+        $actor = $this->manager($request, 'users-read', 240);
         $search = Input::search($request);
         $role = Input::query($request, 'role');
         [$page, $limit] = Input::pagination($request);
@@ -26,6 +30,9 @@ class UserController extends ApiController
                 "(LOWER(COALESCE(name, '')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(email, '')) LIKE ? ESCAPE '!')",
                 array_fill(0, 2, $this->searchPattern($search)),
             );
+        }
+        if (! $actor->isAdmin()) {
+            $role = 'student';
         }
         if (in_array($role, Member::ROLES, true)) {
             $top = Member::topAdminIds();
@@ -42,12 +49,15 @@ class UserController extends ApiController
 
     public function update(Request $request): JsonResponse
     {
-        $actor = $this->admin($request, 'users', 60, self::ADMINS_ONLY);
+        $actor = $this->manager($request, 'users', 60);
         $body = Input::json($request);
         $id = Input::text($body['id'] ?? null, 'id', 128);
 
         $member = $this->exclusively(function () use ($id, $body, $actor) {
             $member = Member::find($id) ?? throw ApiException::notFound('User not found');
+            if (! $actor->isAdmin()) {
+                return $this->moveStudent($member, $body);
+            }
             if ($member->isTopAdmin()) {
                 throw ApiException::forbidden('The top admin cannot be changed here');
             }
@@ -66,6 +76,28 @@ class UserController extends ApiController
                 throw ApiException::invalid('Choose a semester for this CR');
             }
 
+            // Trust given for one semester does not carry over to another, or to another role.
+            $fullAccess = $member->full_access && $member->role === 'cr' && $role === 'cr' && $member->semester === $semester;
+            if (array_key_exists('fullAccess', $body)) {
+                if (! $actor->isTopAdmin()) {
+                    throw ApiException::forbidden('Only the top admin can give or take back full access');
+                }
+                $fullAccess = $body['fullAccess'];
+                if (! is_bool($fullAccess) || ($fullAccess && $role !== 'cr')) {
+                    throw ApiException::invalid('Full access must be true or false, and is only for CRs');
+                }
+            }
+
+            $managesStudents = $member->manages_students && $member->role === 'cr' && $role === 'cr';
+            if (array_key_exists('managesStudents', $body)) {
+                $managesStudents = $body['managesStudents'];
+                if (! is_bool($managesStudents) || ($managesStudents && $role !== 'cr')) {
+                    throw ApiException::invalid('Changing student semesters must be true or false, and is only for CRs');
+                }
+            }
+
+            $member->full_access = $fullAccess;
+            $member->manages_students = $managesStudents;
             $member->role = $role;
             // Teachers and admins work in every semester.
             $member->semester = in_array($role, ['student', 'cr'], true) ? $semester : null;
@@ -75,5 +107,27 @@ class UserController extends ApiController
         });
 
         return $this->ok($member->toApi());
+    }
+
+    private function manager(Request $request, string $bucket, int $limit): Actor
+    {
+        $actor = $this->writer($request, $bucket, $limit);
+        if (! $actor->isAdmin() && ! $actor->managesStudents()) {
+            throw ApiException::forbidden(self::ADMINS_ONLY);
+        }
+
+        return $actor;
+    }
+
+    /** The one change a CR may make to someone. */
+    private function moveStudent(Member $member, array $body): Member
+    {
+        if ($member->role !== 'student' || $member->isTopAdmin() || array_diff(array_keys($body), ['id', 'semester'])) {
+            throw ApiException::forbidden('You can only change the semester of students');
+        }
+        $member->semester = Input::semesterNumber($body['semester'] ?? null);
+        $member->save();
+
+        return $member;
     }
 }

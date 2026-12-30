@@ -8,6 +8,7 @@
  *   /notes                          → dashboard
  *   /notes/calendar                 → calendar
  *   /notes/settings                 → settings
+ *   /notes/profile                  → the signed-in person's own details
  *   /notes/users                    → people and their roles (administrators)
  *   /notes/courses                  → course list (for ?sem=N)
  *   /notes/courses/:code            → files filtered by a course
@@ -25,7 +26,7 @@
 
 export const NOTES_BASE = "/notes";
 
-export type NotesView = "dashboard" | "calendar" | "courses" | "files" | "settings" | "users";
+export type NotesView = "dashboard" | "calendar" | "courses" | "files" | "settings" | "profile" | "users";
 
 export interface NotesRoute {
   /** Which view the content panel renders. */
@@ -37,7 +38,7 @@ export interface NotesRoute {
 }
 
 export type NotesTarget =
-  | { view: "dashboard" | "calendar" | "courses" | "settings" | "users" }
+  | { view: "dashboard" | "calendar" | "courses" | "settings" | "profile" | "users" }
   | { view: "files"; folderId?: string | null }
   | { view: "course"; courseCode: string; courseTitle?: string | null };
 
@@ -138,6 +139,7 @@ export function parseNotesPath(pathname: string | null | undefined): NotesRoute 
       return dashboard;
     case "calendar":
     case "settings":
+    case "profile":
     case "users":
       return { view: section, section, folderId: null, courseCode: null };
     case "courses":

@@ -48,14 +48,23 @@ does not delete the file in Drive.
 ## Roles
 
 Everyone who signs in starts as a student. Admins change roles at `/notes/users`;
-only a top admin (from `.env`) can add or remove other admins.
+only a top admin (from `.env`) can add or remove other admins, or give a CR full
+access.
 
 | | Student | CR | Teacher | Admin |
 | --- | --- | --- | --- | --- |
 | Open notes | own semester and earlier | own semester and earlier | all | all |
 | Add notes | no | own semester | any semester | yes |
 | Edit notes | no | own | own and any CR's | yes |
-| Delete notes; manage folders, courses and users | no | no | no | yes |
+| Delete notes; manage folders | no | with full access, own semester | no | yes |
+| Change the semester of students | no | if an admin allows it | no | yes |
+| Manage courses and users | no | no | no | yes |
+
+A CR with full access also edits every note in their semester. It ends at once
+when the top admin takes it back, or when their role or semester changes.
+
+Everyone has a profile at `/notes/profile` with their name, role, department,
+session and semester. They fill in the department and session themselves.
 
 ## Demo accounts
 

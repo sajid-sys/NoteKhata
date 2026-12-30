@@ -9,9 +9,9 @@ class Member extends Record
 {
     public const ROLES = ['student', 'cr', 'teacher', 'admin'];
 
-    protected $attributes = ['role' => 'student'];
+    protected $attributes = ['role' => 'student', 'full_access' => false, 'manages_students' => false];
 
-    protected $casts = ['email_verified' => 'boolean', 'semester' => 'integer'];
+    protected $casts = ['email_verified' => 'boolean', 'semester' => 'integer', 'full_access' => 'boolean', 'manages_students' => 'boolean'];
 
     /** Set in .env (or a demo admin), so the Users page cannot change them. */
     public function isTopAdmin(): bool
@@ -35,6 +35,10 @@ class Member extends Record
             'emailVerified' => $this->email_verified,
             'role' => $this->isTopAdmin() ? 'admin' : $this->role,
             'semester' => $this->semester,
+            'department' => $this->department,
+            'session' => $this->session,
+            'fullAccess' => $this->role === 'cr' && $this->full_access,
+            'managesStudents' => $this->role === 'cr' && $this->manages_students,
             'isTopAdmin' => $this->isTopAdmin(),
             ...$this->apiTimestamps(),
         ];

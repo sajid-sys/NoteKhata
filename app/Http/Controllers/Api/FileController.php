@@ -119,11 +119,17 @@ class FileController extends ApiController
     /** Removes the note from the portal. The document in Google Drive is untouched. */
     public function destroy(Request $request): JsonResponse
     {
-        $this->admin($request, 'files', 60, 'Only an administrator can delete notes');
+        $actor = $this->writer($request, 'files', 60);
+        if (! $actor->managesFolders()) {
+            throw ApiException::forbidden('Only administrators and CRs with full access can delete notes');
+        }
         $id = Input::targetId(Input::json($request), 'File');
 
-        $this->exclusively(function () use ($id) {
+        $this->exclusively(function () use ($id, $actor) {
             $file = DocFile::find($id) ?? throw ApiException::notFound('File not found');
+            if (! $actor->canManageFolder($file->folder_id)) {
+                throw ApiException::forbidden('You can only delete notes in your own semester');
+            }
             $file->delete();
             Folder::recount($file->folder_id);
         });
@@ -217,9 +223,11 @@ class FileController extends ApiController
         if ($folder) {
             return $this->destination($folder->id, $actor, 'add notes');
         }
-        if (! $actor->isAdmin()) {
+        if (! $actor->canManageCourse($courseCode, $courseTitle)) {
             throw ApiException::invalid('Choose a folder for this note');
         }
+
+        $actor->forgetFolders();
 
         return Folder::create([
             'name' => $fields['subject'],

@@ -24,7 +24,7 @@ class Folder extends Record
             'courseCode' => $this->course_code,
             'courseTitle' => $this->course_title,
             'filesCount' => $this->files_count,
-            'canManage' => (bool) $actor?->isAdmin(),
+            'canManage' => (bool) $actor?->canManageFolder($this->id),
             'canContribute' => (bool) $actor?->canUploadTo($this->id),
             ...$this->apiTimestamps(),
         ];

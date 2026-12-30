@@ -14,6 +14,9 @@ use App\Models\Semester;
  * - guest: sees the courses, but no folders or notes.
  * - student: reads their own semester and the earlier ones.
  * - cr: reads like a student, adds notes in their own semester and edits their own.
+ *   With full access, which only the top admin gives, they also manage every
+ *   folder and note of their own semester, including deleting.
+ *   Separately, an admin can let them change the semester of students.
  * - teacher: adds notes in any semester, edits their own and those of CRs.
  * - admin: everything, including folders, courses, people and deleting.
  */
@@ -33,13 +36,15 @@ final class Actor
         // Given on the Users page. Being listed in .env is separate, see role().
         public readonly string $assignedRole = 'student',
         public readonly ?int $semester = null,
+        private readonly bool $fullAccess = false,
+        private readonly bool $managesStudents = false,
     ) {}
 
     /** The same person with the role and semester saved for them. */
     public function withMember(?Member $member): self
     {
         return $member
-            ? new self($this->uid, $this->email, $this->displayName, $this->emailVerified, $member->role, $member->semester)
+            ? new self($this->uid, $this->email, $this->displayName, $this->emailVerified, $member->role, $member->semester, $member->full_access, $member->manages_students)
             : $this;
     }
 
@@ -83,9 +88,39 @@ final class Actor
             && in_array($this->semester, $this->semestersOf($folderId), true);
     }
 
+    /** A CR the top admin trusts with the folders and notes of their semester. */
+    private function hasFullAccess(): bool
+    {
+        return $this->fullAccess && $this->role() === 'cr';
+    }
+
+    /** A CR an admin allows to change the semester of students, and nothing else about them. */
+    public function managesStudents(): bool
+    {
+        return $this->managesStudents && $this->role() === 'cr';
+    }
+
+    /** Whether there is anything at all this person may create, change and delete. */
+    public function managesFolders(): bool
+    {
+        return $this->isAdmin() || $this->hasFullAccess();
+    }
+
+    public function canManageFolder(?string $folderId): bool
+    {
+        return $this->isAdmin() || ($this->hasFullAccess() && $this->canUploadTo($folderId));
+    }
+
+    /** Whether they may put folders at the top of a course (or, without a code, outside any course). */
+    public function canManageCourse(?string $code, ?string $title): bool
+    {
+        return $this->isAdmin() || ($this->hasFullAccess() && $code !== null && $this->semester !== null
+            && in_array($this->semester, $this->semestersTeaching($code, $title), true));
+    }
+
     public function canEditNote(DocFile $note): bool
     {
-        if ($this->isAdmin()) {
+        if ($this->canManageFolder($note->folder_id)) {
             return true;
         }
 
@@ -147,6 +182,12 @@ final class Actor
     private function reaches(array $semesters): bool
     {
         return $semesters && min($semesters) <= $this->semester;
+    }
+
+    /** Call after adding a folder, so the rules see it. */
+    public function forgetFolders(): void
+    {
+        $this->folders = null;
     }
 
     private function loadFolders(): void

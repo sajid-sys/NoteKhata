@@ -24,7 +24,7 @@ class DocFile extends Record
             ...($this->size === null ? [] : ['size' => $this->size]),
             'folderId' => $this->folder_id,
             'canManage' => (bool) $actor?->canEditNote($this),
-            'canDelete' => (bool) $actor?->isAdmin(),
+            'canDelete' => (bool) $actor?->canManageFolder($this->folder_id),
             ...$this->apiTimestamps(),
         ];
     }

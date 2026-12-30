@@ -208,6 +208,17 @@ final class Input
         return (int) $number;
     }
 
+    /** An academic session such as 2021-22. */
+    public static function session(mixed $value): string
+    {
+        if (! is_string($value) || ! preg_match('/^(20\d\d)-(\d\d)$/D', $value, $parts)
+            || (int) $parts[2] !== ((int) $parts[1] + 1) % 100 || (int) $parts[1] > (int) date('Y') + 1) {
+            throw ApiException::invalid('session must look like 2021-22');
+        }
+
+        return $value;
+    }
+
     private static function collect(array $input, bool $partial, array $required, array $optional): array
     {
         $fields = [];

@@ -64,6 +64,11 @@ class PageController
         return $this->notes('Settings');
     }
 
+    public function profile(): View
+    {
+        return $this->notes('Profile');
+    }
+
     public function users(): View
     {
         return $this->notes('Users');

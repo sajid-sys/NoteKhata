@@ -47,7 +47,7 @@ class FolderController extends ApiController
 
     public function store(Request $request): JsonResponse
     {
-        $actor = $this->admin($request, 'folders', 60, 'Only an administrator can create, change or delete folders');
+        $actor = $this->manager($request);
         $fields = Input::folderFields(Input::json($request)) + ['parentId' => null];
         $fields = $this->placed($fields);
 
@@ -56,9 +56,11 @@ class FolderController extends ApiController
             if ($fields['parentId'] === null ? $fields['courseCode'] === null : ! Folder::courseOf($fields['parentId'])) {
                 throw ApiException::invalid('Choose a course for this folder');
             }
+            $this->assertPlace($actor, $fields);
             $folder = (new Folder)->fillFields([...$fields, 'ownerId' => $actor->uid]);
             $this->assertUnique($folder);
             $folder->save();
+            $actor->forgetFolders();
 
             return $folder;
         });
@@ -68,7 +70,7 @@ class FolderController extends ApiController
 
     public function update(Request $request): JsonResponse
     {
-        $actor = $this->admin($request, 'folders', 60, 'Only an administrator can create, change or delete folders');
+        $actor = $this->manager($request);
         $body = Input::json($request);
         $id = Input::targetId($body, 'Folder');
         $fields = Input::folderFields($body, partial: true);
@@ -81,11 +83,12 @@ class FolderController extends ApiController
             unset($fields['courseCode'], $fields['courseTitle']); // a course is only set as part of a move
         }
 
-        $folder = $this->exclusively(function () use ($id, $fields) {
-            $folder = $this->existing($id);
+        $folder = $this->exclusively(function () use ($id, $fields, $actor) {
+            $folder = $this->existing($id, $actor);
 
             if (array_key_exists('parentId', $fields)) {
                 $this->assertParent($fields['parentId']);
+                $this->assertPlace($actor, $fields);
                 if ($fields['parentId'] !== null && in_array($fields['parentId'], $folder->branchIds(), true)) {
                     throw ApiException::conflict('Cannot move a folder into itself or its descendants');
                 }
@@ -105,11 +108,11 @@ class FolderController extends ApiController
     /** Deletes the folder, every folder below it, and the notes inside them. */
     public function destroy(Request $request): JsonResponse
     {
-        $this->admin($request, 'folders', 60, 'Only an administrator can create, change or delete folders');
+        $actor = $this->manager($request);
         $id = Input::targetId(Input::json($request), 'Folder');
 
-        $this->exclusively(function () use ($id) {
-            $ids = $this->existing($id)->branchIds();
+        $this->exclusively(function () use ($id, $actor) {
+            $ids = $this->existing($id, $actor)->branchIds();
             DocFile::whereIn('folder_id', $ids)->delete();
             Folder::whereIn('id', $ids)->delete();
         });
@@ -117,9 +120,35 @@ class FolderController extends ApiController
         return $this->ok();
     }
 
-    private function existing(string $id): Folder
+    private function manager(Request $request): Actor
     {
-        return Folder::find($id) ?? throw ApiException::notFound('Folder not found');
+        $actor = $this->writer($request, 'folders', 60);
+        if (! $actor->managesFolders()) {
+            throw ApiException::forbidden('Only administrators and CRs with full access can create, change or delete folders');
+        }
+
+        return $actor;
+    }
+
+    private function existing(string $id, Actor $actor): Folder
+    {
+        $folder = Folder::find($id) ?? throw ApiException::notFound('Folder not found');
+        if (! $actor->canManageFolder($id)) {
+            throw ApiException::forbidden('You can only change folders in your own semester');
+        }
+
+        return $folder;
+    }
+
+    /** Whether this person may put a folder there. */
+    private function assertPlace(Actor $actor, array $fields): void
+    {
+        $allowed = $fields['parentId'] === null
+            ? $actor->canManageCourse($fields['courseCode'], $fields['courseTitle'])
+            : $actor->canManageFolder($fields['parentId']);
+        if (! $allowed) {
+            throw ApiException::forbidden('You can only put folders in your own semester');
+        }
     }
 
     private function assertParent(?string $parentId): void

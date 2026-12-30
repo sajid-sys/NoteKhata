@@ -9,8 +9,12 @@ import { SEMESTERS } from "@/lib/notesRoutes";
 const nameOf = (member: Member) => member.name || member.email || "No name";
 const PAGE_SIZE = 50;
 
-/** Where administrators decide who is a CR, a teacher or an admin. */
+/**
+ * Where administrators decide who is a CR, a teacher or an admin. An allowed
+ * CR gets only the students, and can change only their semester.
+ */
 export function UsersPage({ me }: { me: Member }) {
+  const isAdmin = me.role === "admin";
   const [members, setMembers] = useState<Member[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -22,6 +26,8 @@ export function UsersPage({ me }: { me: Member }) {
   const [editing, setEditing] = useState<Member | null>(null);
   const [newRole, setNewRole] = useState<Role>("student");
   const [newSemester, setNewSemester] = useState("");
+  const [newFullAccess, setNewFullAccess] = useState(false);
+  const [newManagesStudents, setNewManagesStudents] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -57,6 +63,8 @@ export function UsersPage({ me }: { me: Member }) {
     setEditing(member);
     setNewRole(member.role);
     setNewSemester(member.semester ? String(member.semester) : "");
+    setNewFullAccess(member.fullAccess);
+    setNewManagesStudents(member.managesStudents);
     setSaveError(null);
   };
 
@@ -70,8 +78,9 @@ export function UsersPage({ me }: { me: Member }) {
     try {
       const saved = await sendWithAuth<Member>("PATCH", "/api/users", {
         id: editing.id,
-        role: newRole,
+        ...(isAdmin && { role: newRole, managesStudents: newRole === "cr" && newManagesStudents }),
         semester: usesSemester && newSemester ? Number(newSemester) : null,
+        ...(me.isTopAdmin && { fullAccess: newRole === "cr" && newFullAccess }),
       });
       setMembers((prev) => prev.map((member) => (member.id === saved.id ? saved : member)));
       setEditing(null);
@@ -85,8 +94,10 @@ export function UsersPage({ me }: { me: Member }) {
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-6">
       <div>
-        <h1 className="font-serif text-2xl md:text-3xl">Users</h1>
-        <p className="mt-1.5 text-muted-foreground">People appear here after they sign in for the first time.</p>
+        <h1 className="font-serif text-2xl md:text-3xl">{isAdmin ? "Users" : "Students"}</h1>
+        <p className="mt-1.5 text-muted-foreground">
+          {isAdmin ? "People appear" : "You can change the semester of students. They appear"} here after they sign in for the first time.
+        </p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
@@ -97,7 +108,7 @@ export function UsersPage({ me }: { me: Member }) {
             <Input className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
           </span>
         </label>
-        <label className="flex flex-col gap-1.5">
+        {isAdmin && <label className="flex flex-col gap-1.5">
           <span className="field-label">Role</span>
           <select className="field-select" value={role} onChange={(e) => { setRole(e.target.value); setPage(1); }}>
             <option value="">All roles</option>
@@ -105,7 +116,7 @@ export function UsersPage({ me }: { me: Member }) {
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
-        </label>
+        </label>}
       </div>
 
       {error ? (
@@ -127,11 +138,17 @@ export function UsersPage({ me }: { me: Member }) {
                   {member.email}
                   {!member.emailVerified && " (email not verified)"}
                 </p>
+                {(member.department || member.session) && (
+                  <p className="truncate text-sm text-muted-foreground">
+                    {[member.department, member.session && `session ${member.session}`].filter(Boolean).join(", ")}
+                  </p>
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-3">
                 <span className="text-right text-sm">
                   <span className="block font-medium">{member.isTopAdmin ? "Top admin" : ROLE_LABELS[member.role]}</span>
-                  {member.semester && !member.isTopAdmin && <span className="block text-muted-foreground">Semester {member.semester}</span>}
+                  {member.semester && !member.isTopAdmin && <span className="block text-muted-foreground">Semester {member.semester}{member.fullAccess && ", full access"}</span>}
+                  {member.managesStudents && <span className="block text-muted-foreground">Changes student semesters</span>}
                 </span>
                 {canEdit(member) && (
                   <Button variant="outline" size="sm" aria-label={`Change ${nameOf(member)}`} onClick={() => beginEdit(member)}>
@@ -157,12 +174,12 @@ export function UsersPage({ me }: { me: Member }) {
               <DialogDescription>{editing.email}</DialogDescription>
             </DialogHeader>
             <form onSubmit={save} className="flex flex-col gap-4">
-              {!editing.emailVerified && (
+              {isAdmin && !editing.emailVerified && (
                 <p className="rounded-lg bg-accent/10 p-3 text-sm">
                   This email is not verified, so it may not belong to this person. Check with them before giving them a role.
                 </p>
               )}
-              <div className="flex flex-col gap-1.5">
+              {isAdmin && <div className="flex flex-col gap-1.5">
                 <label htmlFor="user-role" className="field-label">Role</label>
                 <select id="user-role" className="field-select" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                   {(Object.keys(ROLE_LABELS) as Role[])
@@ -179,23 +196,60 @@ export function UsersPage({ me }: { me: Member }) {
                     admin: "Manages everything, including users.",
                   }[newRole]}
                 </p>
-              </div>
+              </div>}
               {usesSemester && (
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="user-semester" className="field-label">Semester</label>
                   <select
                     id="user-semester"
                     className="field-select"
-                    required={newRole === "cr"}
+                    required={newRole === "cr" || !isAdmin}
                     value={newSemester}
                     onChange={(e) => setNewSemester(e.target.value)}
                   >
-                    <option value="">{newRole === "cr" ? "Select a semester" : "Not chosen"}</option>
+                    <option value="">{newRole === "cr" || !isAdmin ? "Select a semester" : "Not chosen"}</option>
                     {SEMESTERS.map(({ number, title }) => (
                       <option key={number} value={number}>{title}</option>
                     ))}
                   </select>
                 </div>
+              )}
+              {newRole === "cr" && me.isTopAdmin && (
+                <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 size-4 shrink-0 accent-primary"
+                    checked={newFullAccess}
+                    onChange={(e) => setNewFullAccess(e.target.checked)}
+                  />
+                  <span>
+                    <span className="block text-sm font-medium">Full access to this semester</span>
+                    <span className="block text-sm text-muted-foreground">
+                      Can create, edit and delete every folder and note in it, including those added by others.
+                    </span>
+                  </span>
+                </label>
+              )}
+              {newRole === "cr" && isAdmin && (
+                <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 size-4 shrink-0 accent-primary"
+                    checked={newManagesStudents}
+                    onChange={(e) => setNewManagesStudents(e.target.checked)}
+                  />
+                  <span>
+                    <span className="block text-sm font-medium">Can change student semesters</span>
+                    <span className="block text-sm text-muted-foreground">
+                      Sees all students with their emails, and can move any of them to another semester.
+                    </span>
+                  </span>
+                </label>
+              )}
+              {editing.fullAccess && !me.isTopAdmin && (
+                <p className="text-sm text-muted-foreground">
+                  This CR has full access. Changing their role or semester ends it, and only the top admin can give it back.
+                </p>
               )}
               {saveError && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{saveError}</p>}
               <DialogFooter>

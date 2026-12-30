@@ -208,6 +208,72 @@ class RolesTest extends TestCase
         $this->send('teacher', 'PATCH', 'files', ['id' => $id, 'title' => 'X'])->assertOk();
     }
 
+    public function test_a_cr_with_full_access_manages_their_own_semester_until_it_is_taken_back(): void
+    {
+        $access = fn (string $as, bool $on) => $this->send($as, 'PATCH', 'users', ['id' => 'cr', 'fullAccess' => $on]);
+        $new = [...self::PLACE, 'name' => 'New', 'courseCode' => 'CSE-1'];
+        $byTeacher = $this->upload('teacher', $this->sem1)->json('data.id');
+        $elsewhere = $this->upload('teacher', $this->sem2)->json('data.id');
+        $loose = Folder::create([...self::PLACE, 'name' => 'Loose']);
+
+        $access('admin', true)->assertForbidden();
+        $access('cr', true)->assertForbidden();
+        $this->send('cr', 'POST', 'folders', $new)->assertForbidden();
+        $access('top', true)->assertOk()->assertJsonPath('data.fullAccess', true);
+        $this->send('cr', 'POST', 'me', ['fullAccess' => false])->assertJsonPath('data.fullAccess', true);
+
+        // Everything in their own semester.
+        $id = $this->send('cr', 'POST', 'folders', $new)->assertCreated()->assertJsonPath('data.canManage', true)->json('data.id');
+        $child = $this->send('cr', 'POST', 'folders', [...self::PLACE, 'name' => 'Child', 'parentId' => $id])->assertCreated()->json('data.id');
+        $this->send('cr', 'PATCH', 'folders', ['id' => $id, 'name' => 'Renamed'])->assertOk();
+        $this->send('cr', 'PATCH', 'folders', ['id' => $child, 'parentId' => $this->sem1->id])->assertOk();
+        $this->upload('cr', null, ['courseCode' => 'CSE-1', 'subject' => 'Subject'])->assertCreated();
+        $this->send('cr', 'PATCH', 'files', ['id' => $byTeacher, 'title' => 'Fixed'])->assertOk()->assertJsonPath('data.canDelete', true);
+
+        // Nothing outside it.
+        $this->send('cr', 'POST', 'folders', [...$new, 'courseCode' => 'CSE-2'])->assertForbidden();
+        $this->send('cr', 'POST', 'folders', [...self::PLACE, 'name' => 'In', 'parentId' => $this->sem2->id])->assertForbidden();
+        foreach ([['parentId' => $this->sem2->id], ['parentId' => null, 'courseCode' => 'CSE-2'], ['parentId' => null]] as $place) {
+            $this->send('cr', 'PATCH', 'folders', ['id' => $id, ...$place])->assertForbidden();
+        }
+        foreach ([$this->sem2, $loose] as $folder) {
+            $this->send('cr', 'PATCH', 'folders', ['id' => $folder->id, 'name' => 'X'])->assertForbidden();
+            $this->send('cr', 'DELETE', 'folders', ['id' => $folder->id])->assertForbidden();
+        }
+        $this->send('cr', 'PATCH', 'files', ['id' => $elsewhere, 'title' => 'X'])->assertForbidden();
+        $this->send('cr', 'DELETE', 'files', ['id' => $elsewhere])->assertForbidden();
+        $this->send('cr', 'POST', 'semesters', ['label' => 'S1', 'year' => '1st Year', 'semNumber' => 1])->assertForbidden();
+        $this->send('cr', 'POST', 'courses', ['code' => 'CSE-1', 'title' => 'Course', 'department' => 'CSE', 'semesterLabel' => 'S1'])->assertForbidden();
+        $this->send('cr', 'GET', 'users')->assertForbidden();
+
+        $this->send('cr', 'DELETE', 'files', ['id' => $byTeacher])->assertOk();
+        $this->send('cr', 'DELETE', 'folders', ['id' => $child])->assertOk();
+
+        // Taken back: only adding notes and editing their own is left.
+        $access('admin', false)->assertForbidden();
+        $access('top', false)->assertOk()->assertJsonPath('data.fullAccess', false);
+        $this->send('cr', 'POST', 'folders', [...$new, 'name' => 'Late'])->assertForbidden();
+        $this->send('cr', 'PATCH', 'folders', ['id' => $id, 'name' => 'X'])->assertForbidden();
+        $this->send('cr', 'DELETE', 'folders', ['id' => $id])->assertForbidden();
+        $own = $this->upload('cr', $this->sem1)->assertCreated()->json('data.id');
+        $this->send('cr', 'PATCH', 'files', ['id' => $own, 'title' => 'Mine'])->assertOk()->assertJsonPath('data.canDelete', false);
+        $this->send('cr', 'DELETE', 'files', ['id' => $own])->assertForbidden();
+    }
+
+    public function test_full_access_is_for_crs_and_ends_with_their_role_or_semester(): void
+    {
+        $set = fn (string $as, string $id, array $fields) => $this->send($as, 'PATCH', 'users', ['id' => $id, ...$fields]);
+
+        $set('top', 'teacher', ['fullAccess' => true])->assertStatus(400);
+        $set('top', 'cr', ['fullAccess' => 'yes'])->assertStatus(400);
+        foreach ([['semester' => 2], ['role' => 'student']] as $change) {
+            $set('top', 'cr', ['role' => 'cr', 'semester' => 1, 'fullAccess' => true])->assertOk();
+            $set('admin', 'cr', ['role' => 'cr', 'semester' => 1])->assertOk()->assertJsonPath('data.fullAccess', true);
+            $set('admin', 'cr', $change)->assertOk();
+            $set('admin', 'cr', ['role' => 'cr', 'semester' => 1])->assertOk()->assertJsonPath('data.fullAccess', false);
+        }
+    }
+
     public function test_signing_in_saves_the_person_as_a_student(): void
     {
         $this->postJson('/api/me')->assertStatus(401);
@@ -220,6 +286,64 @@ class RolesTest extends TestCase
         $this->send('admin', 'PATCH', 'users', ['id' => 'new', 'semester' => 4])->assertOk();
         $this->send('cr', 'POST', 'me', ['semester' => 2])->assertForbidden();
         $this->assertSame(1, Member::find('cr')->semester);
+    }
+
+    public function test_an_allowed_cr_changes_only_the_semester_of_students(): void
+    {
+        $set = fn (string $as, string $id, array $fields) => $this->send($as, 'PATCH', 'users', ['id' => $id, ...$fields]);
+        $this->send('top', 'POST', 'me', ['x' => 1]); // saved as a student, but listed in .env
+        $this->send('student', 'POST', 'me', ['x' => 1]);
+
+        $set('cr', 'student', ['semester' => 2])->assertForbidden();
+        $set('cr', 'cr', ['managesStudents' => true])->assertForbidden();
+        $set('admin', 'teacher', ['managesStudents' => true])->assertStatus(400);
+        $set('admin', 'cr', ['managesStudents' => 1])->assertStatus(400);
+        $set('admin', 'cr', ['managesStudents' => true])->assertOk()
+            ->assertJsonPath('data.managesStudents', true)->assertJsonPath('data.fullAccess', false);
+
+        // Only students are listed, whatever is asked for.
+        foreach (['', '?role=admin', '?role=cr', '?search=t'] as $query) {
+            $this->assertSame(['student'], collect($this->send('cr', 'GET', "users{$query}")->assertOk()->json('data'))->pluck('id')->all(), $query);
+        }
+
+        $set('cr', 'student', ['semester' => 2])->assertOk()->assertJsonPath('data.semester', 2);
+        $this->send('student', 'GET', "folders?parentId={$this->sem2->id}")->assertJsonPath('locked', null);
+        foreach ([null, 0, 9, '3'] as $semester) {
+            $set('cr', 'student', ['semester' => $semester])->assertStatus(400);
+        }
+        $set('cr', 'student', [])->assertStatus(400);
+        foreach ([['role' => 'cr'], ['fullAccess' => true], ['managesStudents' => true]] as $extra) {
+            $set('cr', 'student', ['semester' => 1, ...$extra])->assertForbidden();
+        }
+        foreach (['cr', 'cr2', 'teacher', 'admin', 'top'] as $id) {
+            $set('cr', $id, ['semester' => 1])->assertForbidden();
+        }
+        $this->assertSame([2, 'student'], [Member::find('student')->semester, Member::find('student')->role]);
+        $this->send('cr', 'POST', 'folders', [...self::PLACE, 'name' => 'New', 'courseCode' => 'CSE-1'])->assertForbidden();
+
+        // Taking it back works at once, and so does losing the role.
+        $set('admin', 'cr', ['managesStudents' => false])->assertOk();
+        $set('cr', 'student', ['semester' => 1])->assertForbidden();
+        $this->send('cr', 'GET', 'users')->assertForbidden();
+        $set('admin', 'cr', ['managesStudents' => true])->assertOk();
+        $set('admin', 'cr', ['semester' => 2])->assertJsonPath('data.managesStudents', true);
+        $set('admin', 'cr', ['role' => 'student'])->assertOk();
+        $set('admin', 'cr', ['role' => 'cr', 'semester' => 1])->assertJsonPath('data.managesStudents', false);
+    }
+
+    public function test_people_fill_in_their_own_profile(): void
+    {
+        $this->get('/notes/profile')->assertOk()->assertSee('Profile · NoteKhata', false);
+        $this->send('student', 'POST', 'me', ['department' => 'EEE', 'session' => '2021-22', 'role' => 'admin'])->assertOk()
+            ->assertJsonPath('data.department', 'EEE')->assertJsonPath('data.session', '2021-22')->assertJsonPath('data.role', 'student');
+        $this->send('student', 'POST', 'me', ['x' => 1])->assertJsonPath('data.session', '2021-22');
+        $this->send('student', 'POST', 'me', ['session' => '1999-00'])->assertStatus(400);
+        foreach (['2021', '2021-23', '2021-2022', '2090-91', 2021, ''] as $session) {
+            $this->send('student', 'POST', 'me', ['session' => $session])->assertStatus(400);
+        }
+        $this->send('student', 'POST', 'me', ['department' => 'Law'])->assertStatus(400);
+        $this->send('student', 'POST', 'me', ['session' => null])->assertOk()->assertJsonPath('data.session', null)->assertJsonPath('data.department', 'EEE');
+        $this->assertNull(Member::find('cr')->department);
     }
 
     public function test_admins_assign_roles(): void

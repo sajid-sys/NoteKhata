@@ -26,6 +26,7 @@ import {
   Settings,
   Share2,
   Trash2,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -40,8 +41,9 @@ import {
   signOut,
   type User,
 } from "@/lib/auth";
-import { driveIdFrom, fetchWithAuth, getAuthHeaders, ROLE_LABELS, sendWithAuth, type Member } from "@/lib/api";
+import { driveIdFrom, fetchWithAuth, getAuthHeaders, sendWithAuth, type Member, type ProfileChanges } from "@/lib/api";
 import { EditNoteDialog, NoteHistoryDialog } from "@/components/notes/NoteDialogs";
+import { ProfilePage } from "@/components/notes/ProfilePage";
 import { UsersPage } from "@/components/notes/UsersPage";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -102,6 +104,7 @@ const NAV_ITEMS = [
   { id: "calendar", label: "Calendar", icon: Calendar },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
+const PROFILE_ITEM = { id: "profile", label: "Profile", icon: UserRound } as const;
 const USERS_ITEM = { id: "users", label: "Users", icon: Users } as const;
 
 const TYPE_LABELS: Record<DocFile["type"], string> = {
@@ -364,11 +367,15 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   // may do; this only hides what they cannot use.
   const [me, setMe] = useState<Member | null>(null);
   const isAdmin = me?.role === "admin";
+  // The top admin can let a CR manage the folders of their own semester
+  const canManageFolders = isAdmin || !!me?.fullAccess;
+  // An admin can let a CR change the semester of students on the Users page
+  const seesUsers = isAdmin || !!me?.managesStudents;
   const canUpload = !!me && me.role !== "student";
   const [isSemesterAskOpen, setIsSemesterAskOpen] = useState(false);
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
 
-  const loadMe = useCallback(async (changes: { semester?: number } = {}) => {
+  const loadMe = useCallback(async (changes: ProfileChanges = {}) => {
     const uid = getCurrentUser()?.uid;
     const member = await sendWithAuth<Member>("POST", "/api/me", changes);
     // Ignore an answer that arrives after someone else signed in.
@@ -619,7 +626,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       isStale = true;
     };
     // The uid reloads the permissions after signing in or out.
-  }, [selectedFolderId, directoryKey, directoryFoldersUrl, searchQuery, currentUser?.uid, me?.role, me?.semester]);
+  }, [selectedFolderId, directoryKey, directoryFoldersUrl, searchQuery, currentUser?.uid, me?.role, me?.semester, me?.fullAccess]);
 
   const handleAddFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1032,9 +1039,9 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       ))}
     </optgroup>
   ));
-  const courseOptions = courseOptionsFor(coursesBySemester);
-  // A CR adds notes in their own semester only
+  // A CR works in their own semester only
   const contributeSemesters = me?.role === "cr" ? coursesBySemester.filter((s) => s.number === me.semester) : coursesBySemester;
+  const isMyCourse = (target: string) => contributeSemesters.some((s) => s.courses.some((c) => c.target === target));
   const findCourse = (target: string) => coursesBySemester.flatMap((s) => s.courses).find((c) => c.target === target);
 
   // Folders of the chosen course that this person may add notes to
@@ -1061,7 +1068,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   };
 
   const openContribute = () => {
-    const isAllowed = contributeSemesters.some((s) => s.courses.some((c) => c.target === currentCourseTarget));
+    const isAllowed = isMyCourse(currentCourseTarget);
     setNewFileCourse(isAllowed ? currentCourseTarget : "");
     chooseNoteFolder(isAllowed ? selectedFolderId ?? "" : "");
     setIsContributeOpen(true);
@@ -1252,7 +1259,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
   const openAddFolder = () => {
     // Start from the course on screen, else the year of the selected semester
     if (selectedSemester) setAddFolderYear(yearFromSemester(selectedSemester) as DocFolder["year"]);
-    chooseFolderCourse(currentCourseTarget);
+    chooseFolderCourse(isMyCourse(currentCourseTarget) ? currentCourseTarget : "");
     setIsAddFolderOpen(true);
   };
 
@@ -1465,7 +1472,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           </div>
 
           <nav aria-label="NoteKhata" className="flex flex-col gap-1">
-            {[...NAV_ITEMS, ...(isAdmin ? [USERS_ITEM] : [])].map(({ id, label, icon: Icon }) => {
+            {[...NAV_ITEMS, ...(currentUser ? [PROFILE_ITEM] : []), ...(seesUsers ? [{ ...USERS_ITEM, label: isAdmin ? "Users" : "Students" }] : [])].map(({ id, label, icon: Icon }) => {
               const isActive = route.section === id;
               return (
                 <Link
@@ -1535,9 +1542,12 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
             </span>
           ) : currentUser ? (
             <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden max-w-48 truncate text-sm font-medium md:block" title={currentUser.email ?? undefined}>
-                {currentUser.displayName || currentUser.email?.split("@")[0] || "Student"}
-              </span>
+              <Button variant="ghost" aria-label="Your profile" title={currentUser.email ?? undefined} onClick={() => navigate({ view: "profile" })}>
+                <UserRound />
+                <span className="hidden max-w-48 truncate md:inline">
+                  {currentUser.displayName || currentUser.email?.split("@")[0] || "Student"}
+                </span>
+              </Button>
               <Button variant="outline" onClick={handleSignOut} aria-label="Sign out">
                 <LogOut />
                 <span className="hidden sm:inline">Sign out</span>
@@ -1759,7 +1769,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                 </div>
 
                 <div className="flex shrink-0 flex-wrap gap-2">
-                  {isAdmin && (
+                  {canManageFolders && (
                     <Button variant="outline" onClick={openAddFolder}>
                       <FolderPlus /> New folder
                     </Button>
@@ -1973,7 +1983,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
           {/* ================= USERS ================= */}
           {activeTab === "users" &&
-            (me && isAdmin ? (
+            (me && seesUsers ? (
               <UsersPage me={me} />
             ) : (
               <p className="mx-auto max-w-2xl rounded-xl border border-dashed border-input px-4 py-12 text-center text-muted-foreground">
@@ -1981,38 +1991,30 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               </p>
             ))}
 
+          {/* ================= PROFILE ================= */}
+          {activeTab === "profile" &&
+            (me ? (
+              <ProfilePage
+                me={me}
+                onSave={loadMe}
+                onChooseSemester={() => setIsSemesterAskOpen(true)}
+                onManageUsers={() => navigate({ view: "users" })}
+              />
+            ) : (
+              <div className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-dashed border-input px-4 py-12 text-center text-muted-foreground">
+                {isAuthLoading || currentUser ? "Loading…" : (
+                  <>
+                    <p>Sign in to see your profile.</p>
+                    <Button variant="accent" onClick={openSignIn}>Sign in</Button>
+                  </>
+                )}
+              </div>
+            ))}
+
           {/* ================= SETTINGS ================= */}
           {activeTab === "settings" && (
             <div className="mx-auto max-w-2xl">
               <h1 className="mb-6 font-serif text-2xl md:text-3xl">Settings</h1>
-              {me && (
-                <section aria-labelledby="account-title" className="mb-4 flex flex-col gap-4 rounded-xl border bg-card p-4">
-                  <div>
-                    <h2 id="account-title" className="font-medium">{me.name || me.email}</h2>
-                    <p className="text-sm text-muted-foreground">
-                      {ROLE_LABELS[me.role]}
-                      {me.role === "cr" && me.semester ? ` for semester ${me.semester}` : ""}
-                      {me.name && me.email ? `, ${me.email}` : ""}
-                    </p>
-                  </div>
-                  {me.role === "student" &&
-                    (me.semester ? (
-                      <div>
-                        <p className="field-label">Your semester</p>
-                        <p>{semesterTitle(me.semester)}</p>
-                        <p className="text-sm text-muted-foreground">You can open notes for this semester and earlier. Only an admin can change it.</p>
-                      </div>
-                    ) : (
-                      <Button variant="outline" className="self-start" onClick={() => setIsSemesterAskOpen(true)}>Choose your semester</Button>
-                    ))}
-                  {accountMessage && <p role="status" className="text-sm">{accountMessage}</p>}
-                  {isAdmin && (
-                    <Button variant="outline" className="self-start" onClick={() => navigate({ view: "users" })}>
-                      <Users /> Manage users
-                    </Button>
-                  )}
-                </section>
-              )}
               <div className="flex items-center justify-between gap-4 rounded-xl border bg-card p-4">
                 <div>
                   <p id="theme-label" className="font-medium">Dark mode</p>
@@ -2270,7 +2272,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                 {newFileCourse && !isFoldersListLoading && contributeFolders.length === 0 && (
                   <p className="text-sm text-muted-foreground">
                     This course has no folder you can add notes to.{" "}
-                    {isAdmin ? (
+                    {canManageFolders ? (
                       <button
                         type="button"
                         className="font-medium text-foreground underline underline-offset-4"
@@ -2561,7 +2563,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   className="field-select"
                 >
                   <option value="">Select a course</option>
-                  {courseOptions}
+                  {courseOptionsFor(contributeSemesters)}
                 </select>
                 {selectedFolderId && selectedFolder && !!addFolderCourse && addFolderCourse === currentCourseTarget && (
                   <p className="text-sm text-muted-foreground">The new folder goes inside “{selectedFolder}”.</p>
@@ -2729,17 +2731,17 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                 onChange={(e) => setMoveFolderTargetId(e.target.value === "root" ? null : e.target.value)}
                 className="field-select"
               >
-                <option value="root">All files (no course)</option>
+                {isAdmin && <option value="root">All files (no course)</option>}
                 <optgroup label="Folders">
                   {allFoldersList
-                    .filter((f) => f.id !== moveFolderId)
+                    .filter((f) => f.id !== moveFolderId && f.canManage)
                     .map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.name} ({f.courseCode ?? f.department}, {f.year})
                       </option>
                     ))}
                 </optgroup>
-                {courseOptions}
+                {courseOptionsFor(contributeSemesters)}
               </select>
             </div>
 
@@ -2787,7 +2789,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           <DialogHeader>
             <DialogTitle>Which semester are you in?</DialogTitle>
             <DialogDescription>
-              You will see notes for this semester and earlier. Only an admin can change it later.
+              You will see notes for this semester and earlier. You cannot change it yourself later.
             </DialogDescription>
           </DialogHeader>
           <form

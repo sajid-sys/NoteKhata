@@ -32,8 +32,20 @@ export interface Member {
   emailVerified: boolean;
   role: Role;
   semester: number | null;
+  department: string | null;
+  /** Such as 2021-22. */
+  session: string | null;
+  /** A CR who may also manage every folder and note of their semester. */
+  fullAccess: boolean;
+  /** A CR who may also change the semester of students. */
+  managesStudents: boolean;
   isTopAdmin: boolean;
 }
+
+export const DEPARTMENTS = ["CSE", "EEE", "Civil", "Mechanical"] as const;
+
+/** What people may change about themselves. */
+export type ProfileChanges = Partial<Pick<Member, "semester" | "department" | "session">>;
 
 export const ROLE_LABELS: Record<Role, string> = { student: "Student", cr: "CR", teacher: "Teacher", admin: "Admin" };
 
