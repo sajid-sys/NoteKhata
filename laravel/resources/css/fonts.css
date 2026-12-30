@@ -1,0 +1,14 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@font-face {
+  font-family: "Practive";
+  src: url("../fonts/PractiveSemibold-pgAn1.otf") format("opentype");
+  font-display: swap;
+}
+
+:root {
+  --font-geist-sans: "Geist Variable", Arial, sans-serif;
+  --font-geist-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --font-practive: "Practive", Arial, sans-serif;
+}
