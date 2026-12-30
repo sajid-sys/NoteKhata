@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Loader2, Pencil, Users } from "lucide-react";
+import { Flag, Loader2, Pencil, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DEPARTMENTS, ROLE_LABELS, type Member, type ProfileChanges } from "@/lib/api";
@@ -16,10 +16,13 @@ interface Props {
   onSave: (changes: ProfileChanges) => Promise<unknown>;
   onChooseSemester: () => void;
   onManageUsers: () => void;
+  /** Reports this person still has to check. */
+  waitingReports: number;
+  onShowReports: () => void;
 }
 
 /** The signed-in person's own details. */
-export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Props) {
+export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers, waitingReports, onShowReports }: Props) {
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
@@ -127,11 +130,17 @@ export function ProfilePage({ me, onSave, onChooseSemester, onManageUsers }: Pro
           </Button>
         </div>
       ) : (
-        (me.role === "admin" || me.managesStudents) && (
-          <Button type="button" variant="outline" className="self-start" onClick={onManageUsers}>
-            <Users /> {me.role === "admin" ? "Manage users" : "Student semesters"}
+        // Phones have no room for these two in the bottom menu.
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={onShowReports}>
+            <Flag /> {me.role === "student" ? "My reports" : waitingReports ? `Reports (${waitingReports} to check)` : "Reports"}
           </Button>
-        )
+          {(me.role === "admin" || me.managesStudents) && (
+            <Button type="button" variant="outline" onClick={onManageUsers}>
+              <Users /> {me.role === "admin" ? "Manage users" : "Student semesters"}
+            </Button>
+          )}
+        </div>
       )}
     </form>
   );

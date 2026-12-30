@@ -25,6 +25,7 @@ class DocFile extends Record
             'folderId' => $this->folder_id,
             'canManage' => (bool) $actor?->canEditNote($this),
             'canDelete' => (bool) $actor?->canManageFolder($this->folder_id),
+            'canReport' => (bool) $actor?->canReport($this),
             ...$this->apiTimestamps(),
         ];
     }

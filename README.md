@@ -59,12 +59,30 @@ access.
 | Delete notes; manage folders | no | with full access, own semester | no | yes |
 | Change the semester of students | no | if an admin allows it | no | yes |
 | Manage courses and users | no | no | no | yes |
+| Handle reports about notes | no | own semester | all | forwarded ones |
 
 A CR with full access also edits every note in their semester. It ends at once
 when the top admin takes it back, or when their role or semester changes.
 
 Everyone has a profile at `/notes/profile` with their name, role, department,
 session and semester. They can change the name, department and session themselves.
+
+## Reports
+
+Anyone but an admin can report a problem with a note they can open. The report
+goes to the CRs of the note's semester, at `/notes/reports`. They or a teacher
+resolve it, reject it with a reason, or forward it to the admins.
+
+- After 2 days without an answer the CR sees a reminder. After 3 days the report
+  goes to the top admin, marked "Not answered by CR". So does a report about a
+  note without a CR. Other admins do not see those.
+- Nobody but the top admin closes a report about their own note, and the
+  uploader is not told who sent it.
+- One open report per person for each note, and 5 reports a day.
+
+There are no alerts yet; people see new reports when they open the portal. The
+3-day rule is applied whenever someone loads reports, so it needs no cron job.
+`SPRINTS.md` has the plan for what comes next.
 
 ## Demo accounts
 
@@ -108,6 +126,7 @@ Hosting without Node works too: run `npm run build` on your PC and upload
 | `routes/`, `app/Http/Controllers/` | Pages and the `/api` endpoints |
 | `app/Support/Input.php` | Validation rules and error messages |
 | `app/Support/Actor.php` | Who may add, edit and delete what |
+| `app/Models/Report.php` | Who handles which reports, and the deadlines |
 | `app/Support/SupabaseAuth.php` | Sign-in token checks |
 | `resources/js/pages/` | The React screens |
 | `resources/js/next/` | Small stand-ins for `next/link`, `next/image` and `next/navigation` |

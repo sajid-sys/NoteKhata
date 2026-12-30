@@ -63,7 +63,7 @@ class FileController extends ApiController
                 'folderId' => $folderId,
                 'size' => $fields['size'] ?? '1.0 MB',
                 // Never taken from the request: it would let users pose as others.
-                'uploadedBy' => mb_substr($this->nameOf($actor), 0, 255),
+                'uploadedBy' => $actor->name(),
                 'uploadDate' => now()->utc()->format('Y-m-d'),
                 'ownerId' => $actor->uid,
                 'ownerRole' => $actor->role(),
@@ -175,11 +175,6 @@ class FileController extends ApiController
         return $file;
     }
 
-    private function nameOf(Actor $actor): string
-    {
-        return trim($actor->displayName ?? '') ?: (trim($actor->email ?? '') ?: 'Unknown');
-    }
-
     /** Keeps the old values of an unsaved change. */
     private function remember(DocFile $file, Actor $actor): void
     {
@@ -191,7 +186,7 @@ class FileController extends ApiController
             NoteEdit::create([
                 'file_id' => $file->id,
                 'editor_id' => $actor->uid,
-                'editor_name' => mb_substr($this->nameOf($actor), 0, 255),
+                'editor_name' => $actor->name(),
                 'changes' => $changes,
             ]);
         }

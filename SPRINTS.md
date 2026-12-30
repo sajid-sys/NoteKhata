@@ -7,7 +7,7 @@ or change them here first.
 | Sprint | Status |
 | --- | --- |
 | 1. Roles and permissions | Built, final check with real accounts left |
-| 2. Reports | In progress |
+| 2. Reports | Built, final check with real accounts left |
 | 3. Notifications in the site | Not started |
 | 4. Pop-ups on phones and computers | Not started |
 | 5. Trial and launch | Not started |
@@ -30,22 +30,29 @@ The current rules are in the Roles table in `README.md`.
 A student reports a note, the CR of that semester checks it, and passes it to
 an admin when needed.
 
-- [ ] Report button on every note, with a reason and a message
-- [ ] The report goes to the CRs of the note's semester
-- [ ] Teachers can open and handle any report
-- [ ] A report is resolved, rejected with a reason, or verified and forwarded to the admins
-- [ ] Reminder for the CR after 2 days
-- [ ] After 3 days without an answer it goes straight to the top admin, marked "Not answered by CR"
-- [ ] A semester without a CR: straight to the top admin
-- [ ] "My reports", where students follow what happened
-- [ ] Limits against spam
+- [x] Report button on every note, with a reason and a message
+- [x] The report goes to the CRs of the note's semester
+- [x] Teachers can open and handle any report
+- [x] A report is resolved, rejected with a reason, or verified and forwarded to the admins
+- [x] Reminder for the CR after 2 days, shown on the report (the alert is in Sprint 3)
+- [x] After 3 days without an answer it goes straight to the top admin, marked "Not answered by CR"
+- [x] A semester without a CR: straight to the top admin
+- [x] "My reports", where students follow what happened
+- [x] Limits against spam
 
 Rules:
 
 - Only resolving, rejecting or forwarding counts as an answer. Opening it does not.
 - An unanswered report goes to the top admin, not to Teachers.
-- Nobody resolves or rejects a report about their own note. They can forward it.
-- Admins see only reports that were forwarded, with the full history.
+- Only the top admin closes a report about their own note. Others can forward it.
+- The uploader of the note is not told who reported it.
+- Admins see only reports that were forwarded, with the full history. Those nobody
+  answered, or without a CR, are for the top admin alone.
+- One open report per person for each note, and 5 reports a day.
+
+Left:
+
+- [ ] Try the whole path with real accounts: report, reject, forward, resolve
 
 ## Sprint 3: Notifications in the site
 

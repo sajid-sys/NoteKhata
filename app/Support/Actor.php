@@ -19,6 +19,8 @@ use App\Models\Semester;
  *   Separately, an admin can let them change the semester of students.
  * - teacher: adds notes in any semester, edits their own and those of CRs.
  * - admin: everything, including folders, courses, people and deleting.
+ *
+ * Who handles reports about notes is in App\Models\Report.
  */
 final class Actor
 {
@@ -128,6 +130,25 @@ final class Actor
             && ($note->owner_id === $this->uid || ($this->role() === 'teacher' && $note->owner_role === 'cr'));
     }
 
+    public function canRead(DocFile $note): bool
+    {
+        $readable = $this->readableFolders();
+
+        return $readable === null || in_array($note->folder_id, $readable, true);
+    }
+
+    /** Whether to offer it on a note they can already read. Admins fix the note instead. */
+    public function canReport(DocFile $note): bool
+    {
+        return ! $this->isAdmin() && $note->owner_id !== $this->uid;
+    }
+
+    /** The name to show for what they do. */
+    public function name(): string
+    {
+        return mb_substr(trim($this->displayName ?? '') ?: (trim($this->email ?? '') ?: 'Unknown'), 0, 255);
+    }
+
     /** Teachers and admins read everything. */
     private function readsAll(): bool
     {
@@ -193,6 +214,14 @@ final class Actor
     private function loadFolders(): void
     {
         $this->folders ??= Folder::get(['id', 'parent_id', 'course_code', 'course_title'])->keyBy('id')->all();
+    }
+
+    /** The semester a folder is for; their own when several teach its course. */
+    public function semesterOf(?string $folderId): ?int
+    {
+        $semesters = $folderId === null ? [] : $this->semestersOf($folderId);
+
+        return in_array($this->semester, $semesters, true) ? $this->semester : ($semesters ? min($semesters) : null);
     }
 
     /** @return list<int> the semesters that teach the course this folder belongs to */

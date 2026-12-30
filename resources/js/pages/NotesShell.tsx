@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
+  Flag,
   Folder,
   FolderInput,
   FolderPlus,
@@ -45,6 +46,8 @@ import {
 import { driveIdFrom, fetchWithAuth, getAuthHeaders, sendWithAuth, type Member, type ProfileChanges } from "@/lib/api";
 import { EditNoteDialog, NoteHistoryDialog } from "@/components/notes/NoteDialogs";
 import { ProfilePage } from "@/components/notes/ProfilePage";
+import { ReportDialog } from "@/components/notes/ReportDialog";
+import { ReportsPage } from "@/components/notes/ReportsPage";
 import { UsersPage } from "@/components/notes/UsersPage";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,6 +81,7 @@ interface DocFile {
   folderId?: string | null;
   canManage?: boolean;
   canDelete?: boolean;
+  canReport?: boolean;
   breadcrumbs?: { id: string; name: string }[];
 }
 
@@ -106,6 +110,7 @@ const NAV_ITEMS = [
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 const PROFILE_ITEM = { id: "profile", label: "Profile", icon: UserRound } as const;
+const REPORTS_ITEM = { id: "reports", label: "Reports", icon: Flag } as const;
 const USERS_ITEM = { id: "users", label: "Users", icon: Users } as const;
 
 const TYPE_LABELS: Record<DocFile["type"], string> = {
@@ -397,6 +402,18 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
       .catch((err) => console.error("Failed to load the account:", err));
   }, [currentUser?.uid, loadMe]);
 
+  // Reports this person still has to check, shown in the menu
+  const [waitingReports, setWaitingReports] = useState(0);
+  const loadWaitingReports = useCallback(async () => {
+    const uid = getCurrentUser()?.uid;
+    const res = await fetchWithAuth("/api/reports?box=inbox&state=waiting&limit=1");
+    if (res.success && uid === getCurrentUser()?.uid) setWaitingReports(res.pagination.total);
+  }, []);
+  useEffect(() => {
+    setWaitingReports(0);
+    if (me && me.role !== "student") loadWaitingReports().catch((err) => console.error("Failed to count the reports:", err));
+  }, [me?.id, me?.role, me?.semester, loadWaitingReports]);
+
   const chooseMySemester = async (number: number) => {
     try {
       await loadMe({ semester: number });
@@ -555,6 +572,7 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
 
   const [editingNote, setEditingNote] = useState<DocFile | null>(null);
   const [historyNote, setHistoryNote] = useState<DocFile | null>(null);
+  const [reportingNote, setReportingNote] = useState<DocFile | null>(null);
 
   // Fetch all folders flat for move lists and selectors
   const fetchAllFolders = async () => {
@@ -1399,15 +1417,24 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           <span className={`truncate rounded-full px-2.5 py-0.5 text-xs font-medium ${colorStyle(file.color).badge}`}>
             {file.department}, {TYPE_LABELS[file.type]}
           </span>
-          {file.canManage && (
+          {(file.canManage || file.canReport) && (
             <span className="relative z-10 -mr-3">
               <ActionMenu label={`Actions for ${file.title}`}>
-                <MenuItem onClick={() => setEditingNote(file)}>
-                  <Pencil /> Edit
-                </MenuItem>
-                <MenuItem onClick={() => setHistoryNote(file)}>
-                  <History /> History
-                </MenuItem>
+                {file.canManage && (
+                  <>
+                    <MenuItem onClick={() => setEditingNote(file)}>
+                      <Pencil /> Edit
+                    </MenuItem>
+                    <MenuItem onClick={() => setHistoryNote(file)}>
+                      <History /> History
+                    </MenuItem>
+                  </>
+                )}
+                {file.canReport && (
+                  <MenuItem onClick={() => setReportingNote(file)}>
+                    <Flag /> Report a problem
+                  </MenuItem>
+                )}
                 {file.canDelete && (
                   <MenuItem destructive onClick={() => void handleDeleteFile(file)}>
                     <Trash2 /> Delete
@@ -1489,8 +1516,9 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           </div>
 
           <nav aria-label="NoteKhata" className="flex flex-col gap-1">
-            {[...NAV_ITEMS, ...(currentUser ? [PROFILE_ITEM] : []), ...(seesUsers ? [{ ...USERS_ITEM, label: isAdmin ? "Users" : "Students" }] : [])].map(({ id, label, icon: Icon }) => {
+            {[...NAV_ITEMS, ...(currentUser ? [REPORTS_ITEM, PROFILE_ITEM] : []), ...(seesUsers ? [{ ...USERS_ITEM, label: isAdmin ? "Users" : "Students" }] : [])].map(({ id, label, icon: Icon }) => {
               const isActive = route.section === id;
+              const count = id === "reports" ? waitingReports : 0;
               return (
                 <Link
                   key={id}
@@ -1498,12 +1526,17 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                   scroll={false}
                   aria-current={isActive ? "page" : undefined}
                   title={isSidebarCollapsed ? label : undefined}
-                  className={`flex h-11 items-center gap-3 rounded-lg text-sm font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-accent ${
+                  className={`relative flex h-11 items-center gap-3 rounded-lg text-sm font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-accent ${
                     isSidebarCollapsed ? "justify-center" : "px-3"
                   } ${isActive ? "bg-white/12 text-white" : "text-deep-muted hover:bg-white/6 hover:text-white"}`}
                 >
                   <Icon className={`size-5 shrink-0 ${isActive ? "text-accent" : ""}`} />
                   <span className={isSidebarCollapsed ? "sr-only" : ""}>{label}</span>
+                  {count > 0 && (
+                    <span className={`rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-accent-foreground tabular-nums ${isSidebarCollapsed ? "absolute top-0 right-0" : "ml-auto"}`}>
+                      {count}<span className="sr-only"> to check</span>
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -2021,6 +2054,26 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               </p>
             ))}
 
+          {/* ================= REPORTS ================= */}
+          {activeTab === "reports" &&
+            (me ? (
+              <ReportsPage
+                key={`${me.id} ${me.role}`}
+                me={me}
+                onOpenFolder={(id) => { resetFileFilters(); navigate({ view: "files", folderId: id }); }}
+                onChanged={() => void loadWaitingReports()}
+              />
+            ) : (
+              <div className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-dashed border-input px-4 py-12 text-center text-muted-foreground">
+                {isAuthLoading || currentUser ? "Loading…" : (
+                  <>
+                    <p>Sign in to see your reports.</p>
+                    <Button variant="accent" onClick={openSignIn}>Sign in</Button>
+                  </>
+                )}
+              </div>
+            ))}
+
           {/* ================= PROFILE ================= */}
           {activeTab === "profile" &&
             (me ? (
@@ -2029,6 +2082,8 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
                 onSave={loadMe}
                 onChooseSemester={() => setIsSemesterAskOpen(true)}
                 onManageUsers={() => navigate({ view: "users" })}
+                waitingReports={waitingReports}
+                onShowReports={() => navigate({ view: "reports" })}
               />
             ) : (
               <div className="mx-auto flex max-w-2xl flex-col items-center gap-3 rounded-xl border border-dashed border-input px-4 py-12 text-center text-muted-foreground">
@@ -2110,7 +2165,13 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
               <dd>{previewFile.size || "Unknown"}</dd>
             </dl>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setPreviewFile(null)}>Close</Button>
+              {previewFile.canReport ? (
+                <Button variant="outline" onClick={() => { setReportingNote(previewFile); setPreviewFile(null); }}>
+                  <Flag /> Report a problem
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => setPreviewFile(null)}>Close</Button>
+              )}
               <a
                 href={`https://drive.google.com/file/d/${previewFile.driveId}/view`}
                 target="_blank"
@@ -2810,6 +2871,16 @@ export default function NotesShell({ children }: { children?: React.ReactNode })
           note={historyNote}
           onClose={() => setHistoryNote(null)}
           onSaved={() => { setHistoryNote(null); void reloadDirectory(); }}
+        />
+      )}
+
+      {reportingNote && (
+        <ReportDialog
+          key={reportingNote.id}
+          note={reportingNote}
+          onClose={() => setReportingNote(null)}
+          onSent={() => { if (me?.role !== "student") void loadWaitingReports(); }}
+          onShowReports={() => { setReportingNote(null); navigate({ view: "reports" }); }}
         />
       )}
 

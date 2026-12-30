@@ -74,6 +74,11 @@ class PageController
         return $this->notes('Users');
     }
 
+    public function reports(): View
+    {
+        return $this->notes('Reports');
+    }
+
     private function notes(string $title): View
     {
         return view('app', [

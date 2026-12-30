@@ -94,6 +94,23 @@ final class Input
         return $value === null || $value === '' ? null : self::text($value, $field, $max);
     }
 
+    /** Longer text that may span several lines; null when it is left empty. */
+    public static function message(mixed $value, string $field, int $max = 1000): ?string
+    {
+        if ($value !== null && ! is_string($value)) {
+            throw ApiException::invalid("{$field} must be text");
+        }
+        $text = self::trim(str_replace(["\r\n", "\r"], "\n", $value ?? ''));
+        if (mb_strlen($text) > $max) {
+            throw ApiException::invalid("{$field} must be at most {$max} characters");
+        }
+        if (preg_match('/[\x00-\x09\x0b-\x1f\x7f]/', $text)) {
+            throw ApiException::invalid("{$field} contains invalid characters");
+        }
+
+        return $text === '' ? null : $text;
+    }
+
     public static function oneOf(mixed $value, array $allowed, string $field): string
     {
         if (! is_string($value) || ! in_array($value, $allowed, true)) {

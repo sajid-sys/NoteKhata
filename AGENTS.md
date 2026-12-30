@@ -13,6 +13,9 @@ README.md has the setup, settings and folder guide.
   (student, cr, teacher, admin; saved in `members`),
   and which semesters' folders and notes a student may read. Loads of folders and files in the screens must go through
   `fetchWithAuth`, or the `canManage` flags come back false for everyone.
+- `app/Models/Report.php` decides who sees and closes reports about notes.
+  `SPRINTS.md` has the agreed rules and what is still to be built; keep its
+  checkboxes up to date.
 - PATCH and DELETE take the record id in the JSON body, not the URL.
 - `next/link`, `next/image` and `next/navigation` are small stand-ins in
   `resources/js/next`. This is not a Next.js app.

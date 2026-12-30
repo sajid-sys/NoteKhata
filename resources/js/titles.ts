@@ -9,6 +9,6 @@ export function titleFor(pathname: string): string {
     ? `${courseCode} Files`
     : folderId
       ? "Folder"
-      : { dashboard: "Dashboard", calendar: "Calendar", courses: "My Courses", files: "Files", settings: "Settings", profile: "Profile", users: "Users" }[view];
+      : { dashboard: "Dashboard", calendar: "Calendar", courses: "My Courses", files: "Files", settings: "Settings", profile: "Profile", reports: "Reports", users: "Users" }[view];
   return `${name} · NoteKhata`;
 }
